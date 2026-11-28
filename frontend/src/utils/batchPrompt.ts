@@ -18,9 +18,14 @@ export function buildEffectivePrompt(
   if (universal) parts.push(universal)
   const clause = SUBJECT_CLAUSE[subject]
   if (clause) parts.push(clause)
-  const universalText = parts.join('. ').trim()
+  // Mirror backend build_effective_prompt: normalize sentence boundaries (strip
+  // trailing periods, rejoin with a single ". ") so no doubled periods appear.
+  const universalText = parts
+    .map((p) => p.replace(/[\s.]+$/, '').trim())
+    .join('. ')
+    .trim()
 
-  const base = (basePrompt || '').trim()
+  const base = (basePrompt || '').trim().replace(/[\s.]+$/, '').trim()
   if (base && universalText) return `${base}. ${universalText}`
   return base || universalText
 }

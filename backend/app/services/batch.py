@@ -61,9 +61,12 @@ def build_effective_prompt(
     clause = SUBJECT_CLAUSE.get(subject)
     if clause:
         parts.append(clause)
-    universal_text = ". ".join(parts).strip()
+    # Normalize sentence boundaries: strip each part's trailing period(s) and
+    # rejoin with a single ". " so the result has clean, predictable periods
+    # (no doubled periods when the user typed their own).
+    universal_text = ". ".join(p.rstrip(". \t").rstrip() for p in parts).strip()
 
-    base = (base_prompt or "").strip()
+    base = (base_prompt or "").strip().rstrip(". \t").rstrip()
     if base and universal_text:
         return f"{base}. {universal_text}"
     return base or universal_text

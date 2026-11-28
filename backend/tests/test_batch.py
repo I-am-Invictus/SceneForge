@@ -100,12 +100,16 @@ def test_build_effective_prompt_variants():
     # male appends the subject clause after the base + universal.
     assert (
         batch.build_effective_prompt("the person", "exactly one person", "male")
-        == "the person. exactly one person. The person in the scene must be male."
+        == "the person. exactly one person. The person in the scene must be male"
     )
     # female.
     assert batch.build_effective_prompt("", "one person", "female") == (
-        "one person. The person in the scene must be female."
+        "one person. The person in the scene must be female"
     )
+    # a user-typed trailing period does not double up.
+    assert batch.build_effective_prompt(
+        "the person", "exactly one person.", "unspecified"
+    ) == "the person. exactly one person"
     # unspecified: no subject clause.
     assert batch.build_effective_prompt("the person", "one person", "unspecified") == (
         "the person. one person"
@@ -190,7 +194,7 @@ def test_batch_applies_universal_instructions_and_subject_to_every_job():
             json=_payload(combos, base="the person", universal="exactly one person", subject="female"),
         )
         assert res.status_code == 201, res.text
-        expected = "the person. exactly one person. The person in the scene must be female."
+        expected = "the person. exactly one person. The person in the scene must be female"
         for job in res.json()["jobs"]:
             assert job["inputs"]["composition_prompt"] == expected
             assert job["prompt"] == expected  # display text is the effective prompt
