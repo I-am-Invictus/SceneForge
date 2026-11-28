@@ -53,6 +53,8 @@ def _serialize(job: Job) -> JobOut:
         prompt=job.prompt,
         error=job.error,
         inputs=inputs,
+        batch_id=job.batch_id,
+        batch_name=job.batch_name,
         created_at=job.created_at,
         started_at=job.started_at,
         finished_at=job.finished_at,
@@ -79,6 +81,7 @@ async def list_jobs(
     limit: int = 50,
     workflow_id: str | None = None,
     status: str | None = None,
+    batch_id: str | None = None,
     db: Session = Depends(get_db),
 ):
     query = db.query(Job)
@@ -86,6 +89,8 @@ async def list_jobs(
         query = query.filter(Job.workflow_id == workflow_id)
     if status:
         query = query.filter(Job.status == status)
+    if batch_id:
+        query = query.filter(Job.batch_id == batch_id)
     jobs = query.order_by(Job.id.desc()).limit(min(limit, 200)).all()
     return [_serialize(job) for job in jobs]
 

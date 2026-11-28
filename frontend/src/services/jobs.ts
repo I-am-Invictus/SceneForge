@@ -1,4 +1,4 @@
-import type { Job, Workflow } from '../types/jobs'
+import type { Batch, BatchCreateRequest, Job, Workflow } from '../types/jobs'
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(path, init)
@@ -31,11 +31,17 @@ export function generate(
 }
 
 export function listJobs(
-  params: { workflow_id?: string; status?: string; limit?: number } = {},
+  params: {
+    workflow_id?: string
+    status?: string
+    batch_id?: string
+    limit?: number
+  } = {},
 ): Promise<Job[]> {
   const search = new URLSearchParams()
   if (params.workflow_id) search.set('workflow_id', params.workflow_id)
   if (params.status) search.set('status', params.status)
+  if (params.batch_id) search.set('batch_id', params.batch_id)
   if (params.limit != null) search.set('limit', String(params.limit))
   const qs = search.toString()
   return request<Job[]>(`/api/jobs${qs ? `?${qs}` : ''}`)
@@ -89,4 +95,28 @@ export function addJobOutputToAsset(
       body: JSON.stringify({ kind, asset_id: assetId, make_default: makeDefault }),
     },
   )
+}
+
+export function createBatch(payload: BatchCreateRequest): Promise<Batch> {
+  return request<Batch>('/api/batches', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  })
+}
+
+export function listBatches(limit = 50): Promise<Batch[]> {
+  return request<Batch[]>(`/api/batches?limit=${limit}`)
+}
+
+export function getBatch(batchId: string): Promise<Batch> {
+  return request<Batch>(`/api/batches/${batchId}`)
+}
+
+export function cancelBatch(batchId: string): Promise<Batch> {
+  return request<Batch>(`/api/batches/${batchId}/cancel`, { method: 'POST' })
+}
+
+export function removeBatch(batchId: string): Promise<Batch> {
+  return request<Batch>(`/api/batches/${batchId}`, { method: 'DELETE' })
 }

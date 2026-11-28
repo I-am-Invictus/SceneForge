@@ -36,6 +36,19 @@ def migrate_legacy_columns(target_engine=None) -> None:
         if "tags" not in columns:
             conn.exec_driver_sql("ALTER TABLE assets ADD COLUMN tags TEXT")
 
+        job_rows = conn.exec_driver_sql("PRAGMA table_info(jobs)").fetchall()
+        job_columns = {row[1] for row in job_rows}
+        if job_columns:  # jobs table exists
+            if "batch_id" not in job_columns:
+                conn.exec_driver_sql(
+                    "ALTER TABLE jobs ADD COLUMN batch_id VARCHAR(64)"
+                )
+                conn.exec_driver_sql("CREATE INDEX ix_jobs_batch_id ON jobs (batch_id)")
+            if "batch_name" not in job_columns:
+                conn.exec_driver_sql(
+                    "ALTER TABLE jobs ADD COLUMN batch_name VARCHAR(200)"
+                )
+
 
 def init_db() -> None:
     from app import models  # noqa: F401  (register models on the metadata)

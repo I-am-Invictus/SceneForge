@@ -17,6 +17,7 @@ const PATHS: Record<string, string> = {
   moveToLibrary: 'M3 8h4l1.5 1.5H15V16H3zM9 2v4.5M6.8 4.3 9 6.5l2.2-2.2',
   developer: 'M4 6l3 3-3 3M9 12h5',
   queue: 'M3 5h12M3 9h12M3 13h7 M13 12v5M13 17l-2-2M13 17l2-2',
+  batch: 'M9 2.5L3 5.5l6 3 6-3-6-3zM3 8.5l6 3 6-3M3 11.5l6 3 6-3',
 }
 
 export type IconName = keyof typeof PATHS

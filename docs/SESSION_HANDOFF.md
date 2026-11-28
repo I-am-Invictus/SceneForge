@@ -749,6 +749,67 @@ completed exactly once; UI: Run returns control in ~17ms, the job shows PENDING 
 appears in the Queue tab, no horizontal overflow at 390px, Clear works. Full backend
 suite: 131 passing (11 new in `tests/test_queue.py`).
 
+## Character & Scene batch generation (this session)
+
+A **Batch** tab (`/batches`, "Batch Generation" in the left nav) lets the user
+combine a Character and a Scene to fan out many jobs at once, using the existing
+job infrastructure and queue. There is **no separate batch engine**: a batch is
+just a set of ordinary `character_swap` jobs that share a `batch_id`.
+
+**The two workflows** (both use `character_swap/qwen_person_swap_v1`, the only
+workflow with both a `scene_image` and a `character_1` input):
+- **One character → many scenes**: pick 1 character + N scenes → N jobs.
+- **One scene → many characters**: pick 1 scene + N characters → N jobs.
+
+**Batch identity** (`models/job.py`): `Job` gains nullable `batch_id` (indexed)
+and `batch_name`. A job with no `batch_id` is a normal single generation.
+`migrate_legacy_columns` adds both columns to existing DBs. `submit_generation`
+takes optional `batch_id`/`batch_name`, so a batch is N calls to the same
+function a single swap uses — the dispatcher/monitor/queue treat batch jobs
+identically (one ComfyUI failure never blocks siblings; a restart never re-runs
+one twice). `JobOut`/`_serialize`/`GET /api/jobs?batch_id=` carry the fields.
+
+**Universal reference instructions + subject** (`services/batch.py::
+build_effective_prompt`, mirrored by `frontend/src/utils/batchPrompt.ts`):
+the shared instructions and an optional subject (Male/Female/Unspecified) are
+**appended** to the base "who to replace" prompt with a sentence boundary
+(`"<base>. <universal>. <subject clause>"`), never overwriting the per-job image
+references. Every job in a batch gets the identical effective prompt, which is
+stored as its `composition_prompt` input (so it's inspectable on the job and
+previewed in the UI before submit). The subject clause is data-driven, not
+hardcoded.
+
+**Reference selection**: the single shared asset is picked with `SourceImagePicker`
+(which can choose a specific reference and upload). The "many" side is a
+multi-select (`BatchAssetPicker`) that uses each asset's default reference; the
+review list shows the exact reference per combination and lets you switch a
+non-default file when an asset has several. Each job records the exact
+`asset_file_id` it used. `create_batch` validates **all** references up front
+(existence + correct kind + file on disk) so a bad reference rejects the whole
+batch atomically (no partial batch).
+
+**API** (`api/batches.py`): `POST /api/batches` (201, creates all jobs),
+`GET /api/batches` (list with per-batch `summary`), `GET /api/batches/{id}`
+(with jobs), `POST /api/batches/{id}/cancel` (interrupt every non-terminal job —
+completed ones untouched), `DELETE /api/batches/{id}` (remove only
+not-started jobs — completed/started jobs and their outputs are kept). Summary
+counts: `completed` / `running` / `queued` (pending+dispatching+queued) /
+`failed` (failed+interrupted) / `total`.
+
+**Tracking**: the Batches tab lists every batch with its name, status counts,
+and an expandable per-job view (reuses `JobResultViewer`). The **Queue** tab also
+shows a "Batches" section grouping the loaded jobs by `batch_id` with the same
+count chips, plus a small "batch" chip on each job row.
+
+**Tests** (`tests/test_batch.py`, 14): both directions create N jobs with the
+correct references; exact non-default reference ids recorded; universal
+instructions + each subject variant produce the right prompt on every job;
+removing a combination creates fewer jobs; wrong-kind / missing references
+reject atomically; a partial dispatch failure doesn't block siblings; cancel
+leaves completed jobs; remove keeps completed and drops pending; restart + double
+dispatch never duplicates; list/detail/`?batch_id=` grouping. Full suite: 145
+passing.
+
 ## Conventions
 
 - Backend: FastAPI + SQLAlchemy 2.0 sync sessions (`SessionLocal`), Pydantic schemas in `app/schemas/`, services in `app/services/`. Tests in `backend/tests/` (pytest; `tests/test_assets.py` sets a temp `SCENEFORGE_DATA_DIR` at import and other test modules import from it).

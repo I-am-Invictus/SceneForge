@@ -59,6 +59,7 @@ export function Queue() {
   const [loadError, setLoadError] = useState<string | null>(null)
   const [sourceFiles, setSourceFiles] = useState<Map<number, AssetFile>>(new Map())
   const [clearedAt, setClearedAt] = useState(0)
+  const [expandedQueueBatch, setExpandedQueueBatch] = useState<string | null>(null)
   const [confirmRemove, setConfirmRemove] = useState<string | null>(null)
   const [confirmDelete, setConfirmDelete] = useState<{
     clientId: string
@@ -130,6 +131,25 @@ export function Queue() {
         .slice(0, RECENT_LIMIT),
     [jobs, clearedAt],
   )
+
+  // Group the loaded jobs into batches (newest batch first) for the Batches
+  // section. Jobs with no batch_id are ignored here (they still appear in the
+  // flat Running / Queued / Recent lists below).
+  const queueBatches = useMemo(() => {
+    const map = new Map<string, Job[]>()
+    for (const j of jobs) {
+      if (!j.batch_id) continue
+      const group = map.get(j.batch_id)
+      if (group) group.push(j)
+      else map.set(j.batch_id, [j])
+    }
+    // `jobs` is already newest-first, so first-appearance order is newest-first.
+    return [...map.entries()].map(([id, group]) => ({
+      id,
+      name: group[0].batch_name || id,
+      jobs: group,
+    }))
+  }, [jobs])
 
   const selectedJob = jobs.find((j) => j.client_id === selectedClientId) ?? null
 
@@ -214,6 +234,20 @@ export function Queue() {
     : false
   const viewerCompleted = selectedJob?.status === 'completed'
 
+  function batchSummary(group: Job[]) {
+    return {
+      total: group.length,
+      completed: group.filter((j) => j.status === 'completed').length,
+      running: group.filter((j) => j.status === 'running').length,
+      queued: group.filter((j) =>
+        ['pending', 'dispatching', 'queued'].includes(j.status),
+      ).length,
+      failed: group.filter((j) =>
+        ['failed', 'interrupted'].includes(j.status),
+      ).length,
+    }
+  }
+
   function renderRow(job: Job, kind: 'running' | 'queued' | 'recent') {
     const notStarted = NOT_STARTED_STATUSES.includes(job.status)
     const showProgress = kind === 'running' || kind === 'queued'
@@ -235,6 +269,11 @@ export function Queue() {
           <span className="queue-row-kind">
             {CATEGORY_LABEL[job.category] ?? job.workflow_name}
           </span>
+          {job.batch_id && (
+            <span className="queue-row-batch" title={job.batch_name || ''}>
+              batch
+            </span>
+          )}
           <span className="queue-row-time">
             {kind === 'recent' ? fmtClock(job.finished_at) : fmtClock(job.created_at)}
           </span>
@@ -294,6 +333,57 @@ export function Queue() {
 
       <div className="queue-layout">
         <section className="queue" aria-label="Queue">
+          {queueBatches.length > 0 && (
+            <div className="queue-section">
+              <h2 className="queue-section-title">
+                Batches <span className="queue-count">{queueBatches.length}</span>
+              </h2>
+              <div className="queue-list">
+                {queueBatches.map(({ id, name, jobs: group }) => {
+                  const s = batchSummary(group)
+                  const isExpanded = expandedQueueBatch === id
+                  return (
+                    <div className="queue-batch" key={id}>
+                      <button
+                        type="button"
+                        className="queue-batch-head"
+                        onClick={() =>
+                          setExpandedQueueBatch(isExpanded ? null : id)
+                        }
+                      >
+                        <span className="queue-batch-name">{name}</span>
+                        <span className="batch-summary">
+                          <span className="chip chip--completed">✓ {s.completed}</span>
+                          <span className="chip chip--running">▶ {s.running}</span>
+                          <span className="chip chip--queued">⏳ {s.queued}</span>
+                          <span className="chip chip--failed">✗ {s.failed}</span>
+                          <span className="chip">/ {s.total}</span>
+                        </span>
+                        <span className="batch-card-chevron">
+                          {isExpanded ? '−' : '+'}
+                        </span>
+                      </button>
+                      {isExpanded && (
+                        <div className="queue-batch-body">
+                          {group.map((j) =>
+                            renderRow(
+                              j,
+                              j.status === 'running'
+                                ? 'running'
+                                : TERMINAL_STATUSES.includes(j.status)
+                                  ? 'recent'
+                                  : 'queued',
+                            ),
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  )
+                })}
+              </div>
+            </div>
+          )}
+
           <div className="queue-section">
             <h2 className="queue-section-title">
               Running <span className="queue-count">{running.length}</span>

@@ -99,6 +99,8 @@ class JobOut(BaseModel):
     prompt: str | None
     error: str | None
     inputs: dict = {}
+    batch_id: str | None = None
+    batch_name: str | None = None
     created_at: datetime
     started_at: datetime | None
     finished_at: datetime | None
@@ -117,3 +119,56 @@ class JobOutputAddReference(BaseModel):
     kind: Literal["character", "scene"]
     asset_id: int
     make_default: bool = False
+
+
+# --- Batch generation -------------------------------------------------------
+# A batch is not a new engine: it is a set of ordinary, independently-queued
+# jobs that share a batch_id. The request lists one (character, scene)
+# combination per resulting job; the server validates them all and enqueues
+# each via the normal generation path.
+
+class BatchCombinationIn(BaseModel):
+    # The exact reference image used for this job (asset_files.id), so the
+    # batch never silently substitutes a different reference.
+    scene_asset_file_id: int
+    character_asset_file_id: int
+
+
+class BatchSettings(BaseModel):
+    # Base "who to replace" / main instruction, shared by every job in the batch.
+    composition_prompt: str = ""
+    # Universal reference instructions applied to every job (see
+    # build_effective_prompt). Kept separate from the base prompt so they are
+    # appended, never overwriting character/scene-specific text.
+    universal_instructions: str = ""
+    # Optional subject of the person in the scene.
+    subject: Literal["male", "female", "unspecified"] = "unspecified"
+    swap_mode: bool = True
+    steps: int = 25
+    seed: str | int = "random"
+
+
+class BatchCreateRequest(BaseModel):
+    workflow_id: str
+    batch_name: str = ""
+    direction: Literal["character_to_scenes", "scene_to_characters"]
+    settings: BatchSettings
+    combinations: list[BatchCombinationIn]
+
+
+class BatchSummary(BaseModel):
+    total: int
+    completed: int
+    running: int
+    queued: int
+    failed: int
+
+
+class BatchOut(BaseModel):
+    batch_id: str
+    name: str
+    category: str
+    workflow_id: str
+    created_at: datetime
+    summary: BatchSummary
+    jobs: list[JobOut] = []

@@ -39,6 +39,11 @@ class Job(Base):
     workflow_version: Mapped[int] = mapped_column(Integer, default=1)
     workflow_name: Mapped[str] = mapped_column(String(200))
     category: Mapped[str] = mapped_column(String(40))
+    # Optional batch grouping: jobs created together by the batch feature share
+    # a ``batch_id`` (and display ``batch_name``) so they can be tracked as one.
+    # A job with no batch is a normal single generation.
+    batch_id: Mapped[str | None] = mapped_column(String(64), index=True)
+    batch_name: Mapped[str | None] = mapped_column(String(200))
     status: Mapped[str] = mapped_column(String(20), default="pending", index=True)
     progress: Mapped[float] = mapped_column(Float, default=0.0)
     prompt: Mapped[str | None] = mapped_column(Text)

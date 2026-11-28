@@ -61,8 +61,57 @@ export interface Job {
   prompt: string | null
   error: string | null
   inputs: Record<string, unknown>
+  batch_id: string | null
+  batch_name: string | null
   created_at: string
   started_at: string | null
   finished_at: string | null
   outputs: JobOutput[]
+}
+
+// --- Batch generation -------------------------------------------------------
+// A batch is a group of ordinary jobs that share a batch_id (one per
+// character/scene combination). See backend/app/services/batch.py.
+
+export type BatchDirection = 'character_to_scenes' | 'scene_to_characters'
+export type BatchSubject = 'male' | 'female' | 'unspecified'
+
+export interface BatchCombination {
+  scene_asset_file_id: number
+  character_asset_file_id: number
+}
+
+export interface BatchSettings {
+  composition_prompt: string
+  universal_instructions: string
+  subject: BatchSubject
+  swap_mode: boolean
+  steps: number
+  seed: string | number
+}
+
+export interface BatchCreateRequest {
+  workflow_id: string
+  batch_name: string
+  direction: BatchDirection
+  settings: BatchSettings
+  combinations: BatchCombination[]
+}
+
+export interface BatchSummary {
+  total: number
+  completed: number
+  running: number
+  queued: number
+  failed: number
+}
+
+export interface Batch {
+  batch_id: string
+  name: string
+  category: string
+  workflow_id: string
+  created_at: string
+  summary: BatchSummary
+  jobs: Job[]
 }

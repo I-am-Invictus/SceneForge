@@ -149,6 +149,8 @@ async def submit_generation(
     values: dict,
     ignore_enabled: bool = False,
     version: int | None = None,
+    batch_id: str | None = None,
+    batch_name: str | None = None,
 ) -> Job:
     """Validate and enqueue a generation job.
 
@@ -157,6 +159,10 @@ async def submit_generation(
     later prepares the ComfyUI graph (uploading inputs, applying values) and
     submits the prompt, so the user is never blocked on ComfyUI and jobs
     survive a restart while still in the queue.
+
+    ``batch_id``/``batch_name`` optionally group the job with a batch; the
+    batch feature calls this once per (character, scene) combination so the
+    whole batch is just a set of ordinary, independently-queued jobs.
     """
     spec = get_spec(workflow_id, version)
     sync_registry(db)
@@ -181,6 +187,8 @@ async def submit_generation(
         status="pending",
         prompt=_main_text(values),
         inputs_json=json.dumps(_input_summary(spec, values), default=str),
+        batch_id=batch_id,
+        batch_name=batch_name,
     )
     db.add(job)
     db.commit()

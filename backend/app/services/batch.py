@@ -1,0 +1,239 @@
+"""Batch generation: turn a (Character, Scene) selection into a set of jobs.
+
+A batch is deliberately **not** a new execution engine. It is a set of
+ordinary, independently-queued SceneForge jobs that share a ``batch_id``. Each
+job is
+created through the same :func:`generation.submit_generation` path a single
+character-swap uses, so the dispatcher/monitor/queue treat batch jobs exactly
+like any other job — one ComfyUI failure never blocks its siblings, and a
+restart never re-submits one twice.
+
+The only genuinely new logic here is (a) combining the shared "universal
+reference instructions" + subject into each job's prompt without overwriting
+the per-job references, and (b) grouping jobs by ``batch_id`` for tracking.
+"""
+
+import uuid
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.comfyui.adapter import WorkflowAdapter
+from app.comfyui.registry import load_template
+from app.config import get_settings
+from app.models import AssetFile, Job, RegisteredWorkflow
+from app.schemas import JobError
+from app.schemas.jobs import BatchCreateRequest
+from app.services import generation, job_outputs
+from app.services.monitor import job_monitor
+
+# Conventional image-input names of the character_swap workflow: the scene to
+# edit and the character to swap in. A batch job always carries both.
+SCENE_INPUT = "scene_image"
+CHARACTER_INPUT = "character_1"
+
+# Optional subject of the person in the scene, appended to the universal
+# instructions. Kept as data (not hardcoded into a prompt) so it stays
+# user-configurable and easy to inspect.
+SUBJECT_CLAUSE = {
+    "male": "The person in the scene must be male.",
+    "female": "The person in the scene must be female.",
+}
+
+
+def build_effective_prompt(
+    base_prompt: str,
+    universal_instructions: str,
+    subject: str,
+) -> str:
+    """Combine the base instruction with the universal reference instructions.
+
+    The universal instructions (and the optional subject clause) are **appended**
+    to the base "who to replace" prompt with a clear sentence boundary, so they
+    only *add* shared constraints — they never overwrite character- or
+    scene-specific text. All jobs in a batch share the same base/universal/
+    subject, so they all get the identical effective prompt.
+    """
+    parts: list[str] = []
+    universal = (universal_instructions or "").strip()
+    if universal:
+        parts.append(universal)
+    clause = SUBJECT_CLAUSE.get(subject)
+    if clause:
+        parts.append(clause)
+    universal_text = ". ".join(parts).strip()
+
+    base = (base_prompt or "").strip()
+    if base and universal_text:
+        return f"{base}. {universal_text}"
+    return base or universal_text
+
+
+def _check_reference(db: Session, file_id: int, expected_kind: str, label: str) -> str | None:
+    """Return an error string if ``file_id`` is not a usable reference of
+    ``expected_kind``, else ``None``. Covers existence, wrong kind, and a
+    missing file on disk so a batch is validated fully up front."""
+    file = db.get(AssetFile, file_id)
+    if file is None:
+        return f"{label} reference {file_id} not found"
+    if file.asset.kind != expected_kind:
+        return f"{label} reference {file_id} is not a {expected_kind}"
+    root = get_settings().data_dirs["base"].resolve()
+    path = (root / file.stored_path).resolve()
+    if not path.is_relative_to(root) or not path.is_file():
+        return f"{label} reference {file_id} file is missing"
+    return None
+
+
+def _jobs_for_batch(db: Session, batch_id: str) -> list[Job]:
+    return list(
+        db.scalars(
+            select(Job).where(Job.batch_id == batch_id).order_by(Job.id)
+        )
+    )
+
+
+def _summary(jobs: list[Job]) -> dict:
+    return {
+        "total": len(jobs),
+        "completed": sum(1 for j in jobs if j.status == "completed"),
+        "running": sum(1 for j in jobs if j.status == "running"),
+        "queued": sum(1 for j in jobs if j.status in ("pending", "dispatching", "queued")),
+        "failed": sum(1 for j in jobs if j.status in ("failed", "interrupted")),
+    }
+
+
+async def create_batch(
+    db: Session, request: BatchCreateRequest
+) -> tuple[str, str, list[Job]]:
+    """Validate a batch and enqueue one ``pending`` job per combination.
+
+    Returns ``(batch_id, name, jobs)``. All validation happens up front so a
+    bad reference rejects the whole batch — no partial batch is ever created.
+    """
+    spec = generation.get_spec(request.workflow_id)
+    generation.sync_registry(db)
+    row = db.get(RegisteredWorkflow, request.workflow_id)
+    if row is None or not row.enabled:
+        raise JobError(409, f"Workflow {request.workflow_id} is disabled")
+    template = load_template(spec)
+    integrity = WorkflowAdapter(spec, template).check_template_integrity()
+    if integrity:
+        raise JobError(500, "Workflow template error: " + "; ".join(integrity))
+    if SCENE_INPUT not in spec.inputs or CHARACTER_INPUT not in spec.inputs:
+        raise JobError(
+            409,
+            "The selected workflow does not accept a scene_image and "
+            "character_1 input",
+        )
+
+    combos = request.combinations
+    if not combos:
+        raise JobError(422, "A batch needs at least one combination")
+
+    errors: list[str] = []
+    for i, combo in enumerate(combos, start=1):
+        scene_err = _check_reference(
+            db, combo.scene_asset_file_id, "scene", f"#{i}"
+        )
+        if scene_err:
+            errors.append(scene_err)
+        char_err = _check_reference(
+            db, combo.character_asset_file_id, "character", f"#{i}"
+        )
+        if char_err:
+            errors.append(char_err)
+    if errors:
+        raise JobError(422, "Invalid combination: " + "; ".join(errors))
+
+    settings = request.settings
+    effective_prompt = build_effective_prompt(
+        settings.composition_prompt,
+        settings.universal_instructions,
+        settings.subject,
+    )
+    batch_id = uuid.uuid4().hex
+    name = request.batch_name.strip() or f"Batch of {len(combos)} swaps"
+
+    jobs: list[Job] = []
+    for combo in combos:
+        values = {
+            SCENE_INPUT: {"asset_file_id": combo.scene_asset_file_id},
+            CHARACTER_INPUT: {"asset_file_id": combo.character_asset_file_id},
+            "composition_prompt": effective_prompt,
+            "swap_mode": settings.swap_mode,
+            "steps": settings.steps,
+            "seed": settings.seed,
+        }
+        jobs.append(
+            await generation.submit_generation(
+                db,
+                request.workflow_id,
+                values,
+                batch_id=batch_id,
+                batch_name=name,
+            )
+        )
+    return batch_id, name, jobs
+
+
+def get_batch(db: Session, batch_id: str) -> list[Job]:
+    jobs = _jobs_for_batch(db, batch_id)
+    if not jobs:
+        raise JobError(404, "Batch not found")
+    return jobs
+
+
+def list_batches(db: Session, limit: int = 50) -> list[tuple[str, list[Job]]]:
+    """Return up to ``limit`` batches as ``(batch_id, jobs)`` ordered by the
+    most recently created job (newest batch first)."""
+    jobs = list(
+        db.scalars(
+            select(Job)
+            .where(Job.batch_id.isnot(None))
+            .order_by(Job.id.desc())
+            .limit(1000)
+        )
+    )
+    groups: dict[str, list[Job]] = {}
+    for job in jobs:
+        groups.setdefault(job.batch_id, []).append(job)
+    ordered = sorted(
+        groups.items(),
+        key=lambda kv: max(j.id for j in kv[1]),
+        reverse=True,
+    )
+    return ordered[: max(1, min(limit, 100))]
+
+
+async def cancel_batch(db: Session, batch_id: str) -> list[Job]:
+    """Cancel every non-terminal job in the batch (existing cancel behavior).
+
+    Not-started jobs are interrupted in place; started jobs are interrupted in
+    ComfyUI. Completed/failed jobs are left untouched.
+    """
+    jobs = _jobs_for_batch(db, batch_id)
+    if not jobs:
+        raise JobError(404, "Batch not found")
+    for job in jobs:
+        if job.status in ("pending", "dispatching", "queued", "running"):
+            await job_monitor.cancel(job.client_id)
+    db.expire_all()
+    return _jobs_for_batch(db, batch_id)
+
+
+def remove_batch(db: Session, batch_id: str) -> list[Job]:
+    """Remove every not-started job in the batch (existing remove behavior).
+
+    Only ``pending``/``dispatching`` jobs are dropped. Started, completed, and
+    failed jobs are left exactly as they are, so removing a batch never deletes
+    completed outputs.
+    """
+    jobs = _jobs_for_batch(db, batch_id)
+    if not jobs:
+        raise JobError(404, "Batch not found")
+    for job in list(jobs):
+        if job.status in ("pending", "dispatching"):
+            job_outputs.remove_job(db, job.client_id)
+    db.expire_all()
+    return _jobs_for_batch(db, batch_id)
