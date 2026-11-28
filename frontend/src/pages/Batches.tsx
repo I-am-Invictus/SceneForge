@@ -176,11 +176,9 @@ export function Batches() {
     else setExpanded({ batchId, jobs: [] })
   }
 
-  function onManyConfirm(selected: Set<number>) {
-    const list = (manyKind === 'scene' ? sceneAssets : characterAssets)
-    const keep = list.filter((a) => selected.has(a.id))
-    if (manyKind === 'scene') setSceneAssets(keep)
-    else setCharacterAssets(keep)
+  function onManyConfirm(selected: Asset[]) {
+    if (manyKind === 'scene') setSceneAssets(selected)
+    else setCharacterAssets(selected)
     setPickerTarget(null)
   }
 

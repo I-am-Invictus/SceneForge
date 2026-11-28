@@ -7,7 +7,7 @@ interface BatchAssetPickerProps {
   kind: AssetKind
   title: string
   selectedIds: Set<number>
-  onConfirm: (selected: Set<number>) => void
+  onConfirm: (selected: Asset[]) => void
   onClose: () => void
 }
 
@@ -19,7 +19,9 @@ const KIND_LABEL: Record<AssetKind, string> = {
 /**
  * Multi-select a set of assets (characters or scenes) for the "many" side of a
  * batch. The single shared asset is picked with SourceImagePicker instead, which
- * also lets you choose a specific reference and upload.
+ * also lets you choose a specific reference. The picker returns the full Asset
+ * objects (with their reference files) so the parent can build combinations
+ * without a second fetch.
  */
 export function BatchAssetPicker({
   kind,
@@ -118,8 +120,10 @@ export function BatchAssetPicker({
         <button
           type="button"
           className="btn"
-          onClick={() => onConfirm(selected)}
-          disabled={selected.size === 0}
+          onClick={() => {
+            if (assets) onConfirm(assets.filter((a) => selected.has(a.id)))
+          }}
+          disabled={!assets || selected.size === 0}
         >
           Choose {selected.size} {label}
           {selected.size === 1 ? '' : 's'}
