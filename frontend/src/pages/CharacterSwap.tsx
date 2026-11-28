@@ -281,7 +281,7 @@ export function CharacterSwap() {
                 onClick={() => setPickerTarget('scene')}
               >
                 <Icon name="scenes" size={16} />
-                Choose or upload the scene
+                Choose the scene
               </button>
             )}
           </div>
@@ -316,7 +316,7 @@ export function CharacterSwap() {
                 onClick={() => setPickerTarget('character')}
               >
                 <Icon name="characters" size={16} />
-                Choose or upload the character
+                Choose the character
               </button>
             )}
           </div>
@@ -509,7 +509,6 @@ export function CharacterSwap() {
             setPickerTarget(null)
           }}
           kind={pickerTarget}
-          onAssetsChanged={refreshSceneFiles}
         />
       )}
 

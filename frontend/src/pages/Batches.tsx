@@ -711,7 +711,6 @@ export function Batches() {
           onClose={() => setPickerTarget(null)}
           onSelect={onSingleConfirm}
           kind={singleKind}
-          onAssetsChanged={refreshSourceFiles}
         />
       )}
       {pickerTarget === 'many' && (

@@ -336,7 +336,7 @@ export function ImageModification() {
                 onClick={() => setPickerOpen(true)}
               >
                 <Icon name="scenes" size={16} />
-                Choose or upload a source image
+                Choose a source image
               </button>
             )}
           </div>
@@ -582,7 +582,6 @@ export function ImageModification() {
             setPickerOpen(false)
           }}
           kind={mode}
-          onAssetsChanged={refreshSourceFiles}
         />
       )}
 
