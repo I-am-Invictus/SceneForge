@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { AddToGalleryDialog } from '../components/AddToGalleryDialog'
 import { BatchAssetPicker } from '../components/BatchAssetPicker'
+import { BatchReferencePlan } from '../components/BatchReferencePlan'
 import { ConfirmDialog } from '../components/ConfirmDialog'
 import type { CompareImage } from '../components/ImageComparison'
 import { Icon } from '../components/icons'
@@ -34,11 +35,12 @@ import {
   type Workflow,
 } from '../types/jobs'
 import { buildEffectivePrompt } from '../utils/batchPrompt'
-
-interface SourceSelection {
-  asset: Asset
-  file: AssetFile
-}
+import {
+  buildCombinations,
+  includedRefIds,
+  toSelection,
+  type RefSelection,
+} from '../utils/batchCombinations'
 
 const POLL_INTERVAL_MS = 2500
 
@@ -48,21 +50,15 @@ const SUBJECTS: { value: BatchSubject; label: string }[] = [
   { value: 'unspecified', label: 'Unspecified' },
 ]
 
-function refFor(asset: Asset, override?: number): AssetFile {
-  const byId = asset.files.find((f) => f.id === override)
-  return byId ?? asset.files.find((f) => f.is_default) ?? asset.files[0]
-}
-
 export function Batches() {
   const [workflows, setWorkflows] = useState<Workflow[] | null>(null)
 
   // --- creation config ---
   const [direction, setDirection] = useState<BatchDirection>('character_to_scenes')
-  const [characterSel, setCharacterSel] = useState<SourceSelection | null>(null)
-  const [sceneSel, setSceneSel] = useState<SourceSelection | null>(null)
-  const [sceneAssets, setSceneAssets] = useState<Asset[]>([])
-  const [characterAssets, setCharacterAssets] = useState<Asset[]>([])
-  const [refOverrides, setRefOverrides] = useState<Record<number, number>>({})
+  const [singleAsset, setSingleAsset] = useState<Asset | null>(null)
+  const [manyAssets, setManyAssets] = useState<Asset[]>([])
+  // Which references of each asset are included in the batch, keyed by asset id.
+  const [refSelection, setRefSelection] = useState<RefSelection>({})
   const [pickerTarget, setPickerTarget] = useState<
     'single' | 'many' | null
   >(null)
@@ -99,10 +95,20 @@ export function Batches() {
     workflows?.find((w) => w.category === 'character_swap' && w.enabled) ?? null
 
   const singleIsCharacter = direction === 'character_to_scenes'
-  const singleSel = singleIsCharacter ? characterSel : sceneSel
-  const manyAssets = singleIsCharacter ? sceneAssets : characterAssets
   const manyKind: 'scene' | 'character' = singleIsCharacter ? 'scene' : 'character'
   const singleKind: 'scene' | 'character' = singleIsCharacter ? 'character' : 'scene'
+
+  // The exact (scene ref, character ref) pairs this batch will create, recomputed
+  // live as the selection or included references change. Mirrors the server's
+  // expansion so the count/preview always match the jobs that get created.
+  const combinations = useMemo(
+    () =>
+      singleAsset
+        ? buildCombinations(singleAsset, manyAssets, singleIsCharacter, refSelection)
+        : [],
+    [singleAsset, manyAssets, singleIsCharacter, refSelection],
+  )
+  const jobCount = combinations.length
 
   const effectivePrompt = buildEffectivePrompt(
     compositionPrompt,
@@ -188,24 +194,68 @@ export function Batches() {
   }
 
   function onManyConfirm(selected: Asset[]) {
-    if (manyKind === 'scene') setSceneAssets(selected)
-    else setCharacterAssets(selected)
+    setManyAssets(selected)
+    // Default every (newly) selected asset to include all of its references,
+    // preserving any narrowing the user already applied to an existing asset.
+    setRefSelection((prev) => {
+      const next = { ...prev }
+      for (const a of selected) {
+        if (!(a.id in next)) next[a.id] = a.files.map((f) => f.id)
+      }
+      return next
+    })
     setPickerTarget(null)
   }
 
-  function onSingleConfirm(asset: Asset, file: AssetFile) {
-    if (singleKind === 'character') setCharacterSel({ asset, file })
-    else setSceneSel({ asset, file })
+  function onSingleConfirm(asset: Asset) {
+    setSingleAsset(asset)
+    // Include all of the asset's references by default; the user can narrow it.
+    setRefSelection((prev) =>
+      prev[asset.id] ? prev : { ...prev, [asset.id]: asset.files.map((f) => f.id) },
+    )
     setPickerTarget(null)
   }
 
   function removeManyAsset(assetId: number) {
-    if (manyKind === 'scene') setSceneAssets((prev) => prev.filter((a) => a.id !== assetId))
-    else setCharacterAssets((prev) => prev.filter((a) => a.id !== assetId))
+    setManyAssets((prev) => prev.filter((a) => a.id !== assetId))
+  }
+
+  function toggleRef(assetId: number, fileId: number) {
+    setRefSelection((prev) => {
+      const current = prev[assetId] ?? []
+      const next = current.includes(fileId)
+        ? current.filter((id) => id !== fileId)
+        : [...current, fileId]
+      return { ...prev, [assetId]: next }
+    })
+  }
+
+  function setAllRefs(asset: Asset, on: boolean) {
+    setRefSelection((prev) => ({
+      ...prev,
+      [asset.id]: on ? asset.files.map((f) => f.id) : [],
+    }))
+  }
+
+  // Switching direction swaps which asset kind is on each side, so the current
+  // selection no longer fits — clear it rather than silently reinterpreting.
+  function changeDirection(next: BatchDirection) {
+    if (next === direction) return
+    setDirection(next)
+    setSingleAsset(null)
+    setManyAssets([])
+    setRefSelection({})
   }
 
   async function handleRunBatch() {
-    if (!workflow || !singleSel || manyAssets.length === 0 || submitting) return
+    if (
+      !workflow ||
+      !singleAsset ||
+      manyAssets.length === 0 ||
+      jobCount === 0 ||
+      submitting
+    )
+      return
     setSubmitting(true)
     setFormError(null)
     setJustCreated(null)
@@ -224,15 +274,6 @@ export function Batches() {
         }
         seed = parsed
       }
-      const combinations = manyAssets.map((asset) => {
-        const manyFile = refFor(asset, refOverrides[asset.id])
-        return {
-          scene_asset_file_id: singleIsCharacter ? manyFile.id : singleSel.file.id,
-          character_asset_file_id: singleIsCharacter
-            ? singleSel.file.id
-            : manyFile.id,
-        }
-      })
       const created = await createBatch({
         workflow_id: workflow.id,
         batch_name: batchName.trim(),
@@ -245,7 +286,8 @@ export function Batches() {
           steps,
           seed,
         },
-        combinations,
+        single: toSelection(singleAsset, refSelection),
+        many: manyAssets.map((a) => toSelection(a, refSelection)),
       })
       setJustCreated({ name: created.name, count: created.summary.total })
       setExpanded({ batchId: created.batch_id, jobs: created.jobs })
@@ -341,7 +383,11 @@ export function Batches() {
   const viewerCompleted = selectedBatchJob?.status === 'completed'
 
   const canSubmit =
-    !!workflow && !!singleSel && manyAssets.length > 0 && !submitting
+    !!workflow &&
+    !!singleAsset &&
+    manyAssets.length > 0 &&
+    jobCount > 0 &&
+    !submitting
 
   return (
     <div className="page">
@@ -365,14 +411,14 @@ export function Batches() {
               <button
                 type="button"
                 className={`preset-chip ${singleIsCharacter ? 'active' : ''}`}
-                onClick={() => setDirection('character_to_scenes')}
+                onClick={() => changeDirection('character_to_scenes')}
               >
                 One character → many scenes
               </button>
               <button
                 type="button"
                 className={`preset-chip ${!singleIsCharacter ? 'active' : ''}`}
-                onClick={() => setDirection('scene_to_characters')}
+                onClick={() => changeDirection('scene_to_characters')}
               >
                 One scene → many characters
               </button>
@@ -381,17 +427,18 @@ export function Batches() {
 
           <div className="field">
             <span>{singleIsCharacter ? 'Character' : 'Scene'}</span>
-            {singleSel ? (
+            {singleAsset ? (
               <div className="source-card">
                 <img
                   className="source-card-img"
-                  src={singleSel.file.original_url}
-                  alt={singleSel.file.display_name}
+                  src={singleAsset.thumbnail_url ?? ''}
+                  alt={singleAsset.name}
                 />
                 <div className="source-card-info">
-                  <span className="source-card-name">{singleSel.asset.name}</span>
+                  <span className="source-card-name">{singleAsset.name}</span>
                   <span className="source-card-meta">
-                    {singleSel.file.width}×{singleSel.file.height}
+                    {includedRefIds(singleAsset, refSelection).length}/
+                    {singleAsset.files.length} references selected
                   </span>
                 </div>
                 <button
@@ -543,71 +590,21 @@ export function Batches() {
             </div>
           </details>
 
-          {singleSel && manyAssets.length > 0 && (
+          {singleAsset && manyAssets.length > 0 && (
             <div className="field">
               <span>
-                Review — {manyAssets.length} job
-                {manyAssets.length === 1 ? '' : 's'} will be created
+                References — {jobCount} job
+                {jobCount === 1 ? '' : 's'} will be created
               </span>
-              <div className="batch-review">
-                {manyAssets.map((asset) => {
-                  const manyFile = refFor(asset, refOverrides[asset.id])
-                  const singleFile = singleSel.file
-                  const leftIsCharacter = singleIsCharacter
-                  return (
-                    <div className="batch-review-row" key={asset.id}>
-                      <div className="batch-review-pair">
-                        <img
-                          src={(leftIsCharacter ? singleFile : manyFile).thumbnail_url}
-                          alt=""
-                          title={leftIsCharacter ? singleSel.asset.name : asset.name}
-                        />
-                        <span className="batch-review-arrow">→</span>
-                        <img
-                          src={(leftIsCharacter ? manyFile : singleFile).thumbnail_url}
-                          alt=""
-                          title={leftIsCharacter ? asset.name : singleSel.asset.name}
-                        />
-                      </div>
-                      <span className="batch-review-names">
-                        {leftIsCharacter
-                          ? `${singleSel.asset.name} → ${asset.name}`
-                          : `${singleSel.asset.name} → ${asset.name}`}
-                      </span>
-                      {asset.files.length > 1 ? (
-                        <select
-                          className="batch-review-ref"
-                          value={manyFile.id}
-                          onChange={(e) =>
-                            setRefOverrides((prev) => ({
-                              ...prev,
-                              [asset.id]: Number(e.target.value),
-                            }))
-                          }
-                          title="Choose which reference to use"
-                        >
-                          {asset.files.map((f) => (
-                            <option key={f.id} value={f.id}>
-                              {f.display_name}
-                              {f.is_default ? ' (default)' : ''}
-                            </option>
-                          ))}
-                        </select>
-                      ) : (
-                        <span className="batch-review-ref-fixed">{manyFile.display_name}</span>
-                      )}
-                      <button
-                        type="button"
-                        className="icon-btn"
-                        title="Remove this combination"
-                        onClick={() => removeManyAsset(asset.id)}
-                      >
-                        ✕
-                      </button>
-                    </div>
-                  )
-                })}
-              </div>
+              <BatchReferencePlan
+                singleAsset={singleAsset}
+                manyAssets={manyAssets}
+                singleIsCharacter={singleIsCharacter}
+                refSelection={refSelection}
+                onToggleRef={toggleRef}
+                onSetAllRefs={setAllRefs}
+                onRemoveManyAsset={removeManyAsset}
+              />
             </div>
           )}
 
@@ -619,7 +616,7 @@ export function Batches() {
           >
             {submitting
               ? 'Submitting…'
-              : `Run batch (${manyAssets.length} job${manyAssets.length === 1 ? '' : 's'})`}
+              : `Run batch (${jobCount} job${jobCount === 1 ? '' : 's'})`}
           </button>
           {!workflow && (
             <p className="form-error">
@@ -753,6 +750,7 @@ export function Batches() {
           onClose={() => setPickerTarget(null)}
           onSelect={onSingleConfirm}
           kind={singleKind}
+          pickAssetOnly
         />
       )}
       {pickerTarget === 'many' && (

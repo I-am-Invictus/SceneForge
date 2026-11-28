@@ -1,9 +1,6 @@
 import test_assets  # noqa: F401  (sets SCENEFORGE_DATA_DIR before app import)
 from test_batch import (  # noqa: E402
-    _combos,
-    _default_file,
     _make_asset,
-    _payload,
     job_dispatcher,
 )
 
@@ -42,14 +39,26 @@ def _isolate(monkeypatch):
 
 
 def _make_batch(client: TestClient, *, n_jobs: int) -> str:
-    """Create a one-character × n-scenes batch; returns the batch id."""
+    """Create a one-character (1 ref) × n-scenes (1 ref each) batch; returns the id."""
     with SessionLocal() as db:
-        character = _make_asset(db, "character")
-        scenes = [_make_asset(db, "scene") for _ in range(n_jobs)]
-        combos = _combos(
-            [_default_file(s) for s in scenes], [_default_file(character)] * n_jobs
-        )
-    res = client.post("/api/batches", json=_payload(combos))
+        character = _make_asset(db, "character", n_files=1)
+        scenes = [_make_asset(db, "scene", n_files=1) for _ in range(n_jobs)]
+        payload = {
+            "workflow_id": "qwen_person_swap_v1",
+            "batch_name": "cancel-test",
+            "direction": "character_to_scenes",
+            "settings": {
+                "composition_prompt": "the person",
+                "universal_instructions": "",
+                "subject": "unspecified",
+                "swap_mode": True,
+                "steps": 5,
+                "seed": "random",
+            },
+            "single": {"asset_id": character.id, "ref_ids": [character.files[0].id]},
+            "many": [{"asset_id": s.id, "ref_ids": [s.files[0].id]} for s in scenes],
+        }
+    res = client.post("/api/batches", json=payload)
     assert res.status_code == 201, res.text
     return res.json()["batch_id"]
 

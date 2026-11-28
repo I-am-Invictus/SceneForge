@@ -21,10 +21,10 @@ from sqlalchemy.orm import Session
 from app.comfyui.adapter import WorkflowAdapter
 from app.comfyui.registry import load_template
 from app.config import get_settings
-from app.models import AssetFile, Job, RegisteredWorkflow
+from app.models import Asset, AssetFile, Job, RegisteredWorkflow
 from app.models.job import ACTIVE_STATUSES
 from app.schemas import JobError
-from app.schemas.jobs import BatchCreateRequest
+from app.schemas.jobs import BatchAssetSelection, BatchCreateRequest
 from app.services import generation, job_outputs
 from app.services.monitor import job_monitor
 
@@ -73,20 +73,49 @@ def build_effective_prompt(
     return base or universal_text
 
 
-def _check_reference(db: Session, file_id: int, expected_kind: str, label: str) -> str | None:
-    """Return an error string if ``file_id`` is not a usable reference of
-    ``expected_kind``, else ``None``. Covers existence, wrong kind, and a
-    missing file on disk so a batch is validated fully up front."""
-    file = db.get(AssetFile, file_id)
-    if file is None:
-        return f"{label} reference {file_id} not found"
-    if file.asset.kind != expected_kind:
-        return f"{label} reference {file_id} is not a {expected_kind}"
+def _load_side_refs(db: Session, sel: BatchAssetSelection, expected_kind: str, label: str) -> list[int]:
+    """Load and validate one side of a batch selection.
+
+    Returns the list of reference file ids to use. Every error names the asset
+    so the caller (and the user, via the API message) can see exactly which
+    asset is the problem. A selected asset with no usable references is an
+    error, never a silent skip — an empty asset must not quietly drop out of
+    the cross-product.
+    """
+    asset = db.get(Asset, sel.asset_id)
+    if asset is None:
+        raise JobError(422, f"{label} asset {sel.asset_id} was not found")
+    if asset.kind != expected_kind:
+        raise JobError(422, f"{label} asset '{asset.name}' is not a {expected_kind}")
+    if not sel.ref_ids:
+        raise JobError(
+            422, f"{label} asset '{asset.name}' has no reference images selected"
+        )
     root = get_settings().data_dirs["base"].resolve()
-    path = (root / file.stored_path).resolve()
-    if not path.is_relative_to(root) or not path.is_file():
-        return f"{label} reference {file_id} file is missing"
-    return None
+    valid: list[int] = []
+    seen: set[int] = set()
+    for ref_id in sel.ref_ids:
+        if ref_id in seen:
+            continue
+        seen.add(ref_id)
+        file = db.get(AssetFile, ref_id)
+        if file is None:
+            raise JobError(422, f"Reference for '{asset.name}' not found (id {ref_id})")
+        if file.asset_id != asset.id:
+            raise JobError(
+                422, f"Reference {ref_id} does not belong to '{asset.name}'"
+            )
+        if file.asset.kind != expected_kind:
+            raise JobError(
+                422, f"Reference {ref_id} for '{asset.name}' is not a {expected_kind}"
+            )
+        path = (root / file.stored_path).resolve()
+        if not path.is_relative_to(root) or not path.is_file():
+            raise JobError(422, f"Reference {ref_id} for '{asset.name}' has no file on disk")
+        valid.append(ref_id)
+    if not valid:
+        raise JobError(422, f"{label} asset '{asset.name}' has no reference images selected")
+    return valid
 
 
 def _jobs_for_batch(db: Session, batch_id: str) -> list[Job]:
@@ -149,8 +178,15 @@ async def create_batch(
 ) -> tuple[str, str, list[Job]]:
     """Validate a batch and enqueue one ``pending`` job per combination.
 
+    The client sends which assets and which of their references to use; the
+    server expands the full cross-product — every included reference of the
+    single asset against every included reference of each many-side asset —
+    into one job per (scene reference, character reference) pair. This is the
+    fix for the old behavior, which used only each asset's default reference.
+
     Returns ``(batch_id, name, jobs)``. All validation happens up front so a
-    bad reference rejects the whole batch — no partial batch is ever created.
+    bad or empty selection rejects the whole batch — no partial batch is ever
+    created, and an asset with no references names itself in the error.
     """
     spec = generation.get_spec(request.workflow_id)
     generation.sync_registry(db)
@@ -168,24 +204,43 @@ async def create_batch(
             "character_1 input",
         )
 
-    combos = request.combinations
+    # Which asset kind lives on each side.
+    if request.direction == "character_to_scenes":
+        single_kind, many_kind = "character", "scene"
+    else:
+        single_kind, many_kind = "scene", "character"
+
+    single_refs = _load_side_refs(db, request.single, single_kind, "The selected")
+    many_sides: list[tuple[int, list[int]]] = []
+    for sel in request.many:
+        refs = _load_side_refs(db, sel, many_kind, "A batch")
+        many_sides.append((sel.asset_id, refs))
+
+    # Expand the cross-product. ``combos`` holds (scene_file_id,
+    # character_file_id) pairs — the exact reference images each job will use,
+    # so the batch never substitutes a different (e.g. default) reference.
+    combos: list[tuple[int, int]] = []
+    for _asset_id, many_refs in many_sides:
+        for single_ref in single_refs:
+            for many_ref in many_refs:
+                if request.direction == "character_to_scenes":
+                    combos.append((many_ref, single_ref))
+                else:
+                    combos.append((single_ref, many_ref))
+
     if not combos:
         raise JobError(422, "A batch needs at least one combination")
 
-    errors: list[str] = []
-    for i, combo in enumerate(combos, start=1):
-        scene_err = _check_reference(
-            db, combo.scene_asset_file_id, "scene", f"#{i}"
+    # Configurable safeguard for unexpectedly large batches: reject (never
+    # truncate) so the user can narrow the selection.
+    max_jobs = get_settings().sceneforge_max_batch_jobs
+    if len(combos) > max_jobs:
+        raise JobError(
+            422,
+            f"This batch would create {len(combos)} jobs, which exceeds the "
+            f"limit of {max_jobs}. Select fewer references or assets and try "
+            f"again.",
         )
-        if scene_err:
-            errors.append(scene_err)
-        char_err = _check_reference(
-            db, combo.character_asset_file_id, "character", f"#{i}"
-        )
-        if char_err:
-            errors.append(char_err)
-    if errors:
-        raise JobError(422, "Invalid combination: " + "; ".join(errors))
 
     settings = request.settings
     effective_prompt = build_effective_prompt(
@@ -197,10 +252,10 @@ async def create_batch(
     name = request.batch_name.strip() or f"Batch of {len(combos)} swaps"
 
     jobs: list[Job] = []
-    for combo in combos:
+    for scene_ref, character_ref in combos:
         values = {
-            SCENE_INPUT: {"asset_file_id": combo.scene_asset_file_id},
-            CHARACTER_INPUT: {"asset_file_id": combo.character_asset_file_id},
+            SCENE_INPUT: {"asset_file_id": scene_ref},
+            CHARACTER_INPUT: {"asset_file_id": character_ref},
             "composition_prompt": effective_prompt,
             "swap_mode": settings.swap_mode,
             "steps": settings.steps,

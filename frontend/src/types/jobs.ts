@@ -76,9 +76,19 @@ export interface Job {
 export type BatchDirection = 'character_to_scenes' | 'scene_to_characters'
 export type BatchSubject = 'male' | 'female' | 'unspecified'
 
+// A (scene reference, character reference) pair — one resulting job. Used for
+// the client-side preview / count; the server re-derives the same pairs from
+// the selection it is sent (see utils/batchCombinations + backend batch.py).
 export interface BatchCombination {
   scene_asset_file_id: number
   character_asset_file_id: number
+}
+
+// One side of a batch: an asset plus the exact reference file ids to include.
+// The client sends every reference by default and lets the user narrow the set.
+export interface BatchAssetSelection {
+  asset_id: number
+  ref_ids: number[]
 }
 
 export interface BatchSettings {
@@ -95,7 +105,11 @@ export interface BatchCreateRequest {
   batch_name: string
   direction: BatchDirection
   settings: BatchSettings
-  combinations: BatchCombination[]
+  // The single shared asset (character for character_to_scenes, scene for
+  // scene_to_characters) and its included references.
+  single: BatchAssetSelection
+  // The many-side assets, each with its included references.
+  many: BatchAssetSelection[]
 }
 
 export interface BatchSummary {

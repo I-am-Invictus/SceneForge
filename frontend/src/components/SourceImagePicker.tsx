@@ -9,6 +9,12 @@ interface SourceImagePickerProps {
   /** The library shown for selection: 'character' when picking a character,
    *  'scene' when picking a scene. */
   kind: AssetKind
+  /** When true, clicking an asset card selects the whole asset immediately
+   *  (no reference is chosen here); the parent decides which of the asset's
+   *  references to use. Used by the batch page, where every reference is
+   *  expanded across the batch. The returned ``file`` is just the default (or
+   *  first) reference as a representative and can be ignored. */
+  pickAssetOnly?: boolean
 }
 
 const KIND_LABEL: Record<AssetKind, { plural: string; noun: string }> = {
@@ -28,10 +34,15 @@ export function SourceImagePicker({
   onClose,
   onSelect,
   kind,
+  pickAssetOnly = false,
 }: SourceImagePickerProps) {
   const [assets, setAssets] = useState<Asset[] | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [expanded, setExpanded] = useState<number | null>(null)
+
+  function representativeFile(asset: Asset): AssetFile {
+    return asset.files.find((f) => f.is_default) ?? asset.files[0]
+  }
 
   const labels = KIND_LABEL[kind]
 
@@ -54,8 +65,12 @@ export function SourceImagePicker({
 
   const expandedAsset = assets?.find((a) => a.id === expanded) ?? null
 
+  const title = pickAssetOnly
+    ? `Select the ${labels.noun}`
+    : 'Select source image'
+
   return (
-    <Dialog title="Select source image" onClose={onClose} wide>
+    <Dialog title={title} onClose={onClose} wide>
       {error && <p className="form-error">{error}</p>}
       {!assets && !error && (
         <div className="empty-note">Loading {labels.plural.toLowerCase()}…</div>
@@ -73,9 +88,13 @@ export function SourceImagePicker({
               key={asset.id}
               type="button"
               className={`picker-card ${expanded === asset.id ? 'active' : ''}`}
-              onClick={() =>
-                setExpanded(expanded === asset.id ? null : asset.id)
-              }
+              onClick={() => {
+                if (pickAssetOnly) {
+                  onSelect(asset, representativeFile(asset))
+                } else {
+                  setExpanded(expanded === asset.id ? null : asset.id)
+                }
+              }}
             >
               <div className="picker-card-thumb">
                 {asset.thumbnail_url && (
@@ -91,7 +110,7 @@ export function SourceImagePicker({
         </div>
       )}
 
-      {expandedAsset && (
+      {expandedAsset && !pickAssetOnly && (
         <div className="picker-files">
           {expandedAsset.files.map((file) => (
             <div

@@ -20,6 +20,10 @@ class Settings(BaseSettings):
     # Developer mode unlocks the hidden "Developer Options" UI (notably the
     # application-data reset). Off by default; enable with SCENEFORGE_DEV_MODE=1.
     sceneforge_dev_mode: bool = False
+    # Hard cap on how many jobs a single batch may create. A batch that would
+    # expand to more combinations than this is **rejected** (never truncated)
+    # with a clear message telling the user to narrow the selection.
+    sceneforge_max_batch_jobs: int = 500
 
     @property
     def data_dirs(self) -> dict[str, Path]:

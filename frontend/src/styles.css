@@ -3366,6 +3366,247 @@ button {
   white-space: nowrap;
 }
 
+/* Batch reference planner: per-asset reference include/exclude + live count */
+.batch-plan {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.batch-plan-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.batch-plan-count {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.batch-plan-formula {
+  font-size: 12px;
+  color: var(--text-dim);
+}
+
+.batch-plan-warn {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: #fcd34d;
+  background: rgba(251, 191, 36, 0.1);
+  border: 1px solid rgba(251, 191, 36, 0.35);
+  border-radius: var(--radius);
+  padding: 8px 10px;
+}
+
+.batch-plan-warn--error {
+  color: var(--err);
+  background: var(--err-soft);
+  border-color: rgba(248, 113, 113, 0.4);
+}
+
+.plan-group {
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius);
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.plan-group--empty {
+  border-color: rgba(251, 191, 36, 0.4);
+}
+
+.plan-group-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.plan-group-label {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--accent-2);
+  background: rgba(34, 211, 238, 0.1);
+  border-radius: 5px;
+  padding: 2px 6px;
+}
+
+.plan-group-name {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.plan-group-meta {
+  font-size: 12px;
+  color: var(--text-dim);
+}
+
+.plan-group-controls {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+}
+
+.plan-sep {
+  color: var(--text-faint);
+}
+
+.link-btn {
+  background: none;
+  border: none;
+  padding: 0;
+  cursor: pointer;
+  font-size: 12px;
+  color: var(--accent-2);
+}
+
+.link-btn:hover {
+  text-decoration: underline;
+}
+
+.link-btn--danger {
+  color: var(--err);
+}
+
+.plan-group-empty {
+  margin: 0;
+  font-size: 12px;
+  color: #fcd34d;
+}
+
+.plan-refs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.plan-ref {
+  position: relative;
+  width: 72px;
+  height: 72px;
+  padding: 0;
+  border-radius: 8px;
+  overflow: hidden;
+  border: 2px solid var(--border);
+  background: var(--bg-elevated);
+  cursor: pointer;
+}
+
+.plan-ref-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.plan-ref--on {
+  border-color: var(--ok);
+}
+
+.plan-ref--off {
+  border-color: var(--border);
+  opacity: 0.55;
+}
+
+.plan-ref--off .plan-ref-img {
+  filter: grayscale(0.6);
+}
+
+.plan-ref-check {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--ok);
+  color: #04140d;
+  font-size: 12px;
+  line-height: 18px;
+  text-align: center;
+  font-weight: 700;
+}
+
+.plan-ref-default {
+  position: absolute;
+  bottom: 3px;
+  left: 3px;
+  font-size: 9.5px;
+  font-weight: 600;
+  color: var(--text);
+  background: rgba(0, 0, 0, 0.55);
+  border-radius: 4px;
+  padding: 1px 4px;
+}
+
+.plan-preview {
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius);
+  padding: 8px 10px;
+}
+
+.plan-preview summary {
+  font-size: 12.5px;
+  color: var(--text-dim);
+  cursor: pointer;
+}
+
+.plan-preview-list {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 260px;
+  overflow-y: auto;
+}
+
+.plan-preview-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.plan-preview-row img {
+  width: 32px;
+  height: 32px;
+  object-fit: cover;
+  border-radius: 5px;
+  border: 1px solid var(--border);
+  display: block;
+}
+
+.plan-preview-names {
+  font-size: 12px;
+  color: var(--text-dim);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.plan-preview-more,
+.plan-preview-empty {
+  font-size: 12px;
+  color: var(--text-faint);
+}
+
 /* Confirmation after a successful submit */
 .batch-confirm {
   display: flex;

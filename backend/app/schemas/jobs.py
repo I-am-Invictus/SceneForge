@@ -123,15 +123,21 @@ class JobOutputAddReference(BaseModel):
 
 # --- Batch generation -------------------------------------------------------
 # A batch is not a new engine: it is a set of ordinary, independently-queued
-# jobs that share a batch_id. The request lists one (character, scene)
-# combination per resulting job; the server validates them all and enqueues
-# each via the normal generation path.
+# jobs that share a batch_id. The request names one "single" asset and a set of
+# "many" assets together with the exact reference images the user included for
+# each; the server expands the full cross-product of those references into one
+# job per (scene reference, character reference) pair and enqueues each via the
+# normal generation path. The client never sends pre-baked combinations, so the
+# server is the single source of truth for which references get used — a batch
+# can no longer silently collapse to just the default reference.
 
-class BatchCombinationIn(BaseModel):
-    # The exact reference image used for this job (asset_files.id), so the
-    # batch never silently substitutes a different reference.
-    scene_asset_file_id: int
-    character_asset_file_id: int
+class BatchAssetSelection(BaseModel):
+    # The asset to use on this side of the batch.
+    asset_id: int
+    # The exact reference image file ids (asset_files.id) to include. The client
+    # sends every reference by default and lets the user narrow the set; the
+    # server crosses these against the other side's references.
+    ref_ids: list[int]
 
 
 class BatchSettings(BaseModel):
@@ -153,7 +159,12 @@ class BatchCreateRequest(BaseModel):
     batch_name: str = ""
     direction: Literal["character_to_scenes", "scene_to_characters"]
     settings: BatchSettings
-    combinations: list[BatchCombinationIn]
+    # The single shared asset: the character in "character_to_scenes", the
+    # scene in "scene_to_characters".
+    single: BatchAssetSelection
+    # The "many" side: the scenes in "character_to_scenes", the characters in
+    # "scene_to_characters". Each carries its own included references.
+    many: list[BatchAssetSelection]
 
 
 class BatchSummary(BaseModel):
