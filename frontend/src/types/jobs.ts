@@ -103,8 +103,19 @@ export interface BatchSummary {
   completed: number
   running: number
   queued: number
+  canceled: number
   failed: number
 }
+
+// Derived on the server from the jobs' actual states.
+export type BatchStatus =
+  | 'queued'
+  | 'running'
+  | 'canceling'
+  | 'completed'
+  | 'partially_completed'
+  | 'canceled'
+  | 'failed'
 
 export interface Batch {
   batch_id: string
@@ -112,6 +123,7 @@ export interface Batch {
   category: string
   workflow_id: string
   created_at: string
+  status: BatchStatus
   summary: BatchSummary
   jobs: Job[]
 }

@@ -28,6 +28,7 @@ import {
   statusLabel,
   type Batch,
   type BatchDirection,
+  type BatchStatus,
   type BatchSubject,
   type Job,
   type Workflow,
@@ -85,6 +86,9 @@ export function Batches() {
   const [selectedClientId, setSelectedClientId] = useState<string | null>(null)
   const [sourceFiles, setSourceFiles] = useState<Map<number, AssetFile>>(new Map())
   const [confirmCancel, setConfirmCancel] = useState<string | null>(null)
+  // Optimistic "cancellation in progress" for the batch we just asked to cancel;
+  // cleared once polling shows the batch left the "canceling" state.
+  const [cancelingId, setCancelingId] = useState<string | null>(null)
   const [confirmRemove, setConfirmRemove] = useState<string | null>(null)
   const [confirmDelete, setConfirmDelete] = useState<{
     clientId: string
@@ -170,6 +174,13 @@ export function Batches() {
     }
   }, [expandedBatchId])
 
+  // Drop the optimistic cancel flag once the batch leaves the "canceling" state.
+  useEffect(() => {
+    if (!cancelingId) return
+    const b = batches.find((x) => x.batch_id === cancelingId)
+    if (b && b.status !== 'canceling') setCancelingId(null)
+  }, [batches, cancelingId])
+
   function toggleExpand(batchId: string) {
     setSelectedClientId(null)
     if (expanded?.batchId === batchId) setExpanded(null)
@@ -254,8 +265,15 @@ export function Batches() {
     if (!confirmCancel) return
     const id = confirmCancel
     setConfirmCancel(null)
-    await cancelBatch(id)
-    if (expanded?.batchId === id) setExpanded(null)
+    setCancelingId(id)
+    // Keep the card expanded so the live status updates are visible as jobs
+    // transition; polling refreshes the batch list + expanded jobs.
+    try {
+      await cancelBatch(id)
+    } catch (e) {
+      setFormError((e as Error).message)
+      setCancelingId(null)
+    }
   }
 
   async function handleRemoveBatch() {
@@ -294,10 +312,28 @@ export function Batches() {
         <span className="chip chip--completed">✓ {s.completed}</span>
         <span className="chip chip--running">▶ {s.running}</span>
         <span className="chip chip--queued">⏳ {s.queued}</span>
+        <span className="chip chip--canceled">⊘ {s.canceled}</span>
         <span className="chip chip--failed">✗ {s.failed}</span>
         <span className="chip">/ {s.total}</span>
       </span>
     )
+  }
+
+  function batchStatusChip(status: BatchStatus) {
+    switch (status) {
+      case 'canceling':
+        return <span className="chip chip--canceled">Canceling…</span>
+      case 'canceled':
+        return <span className="chip chip--canceled">Canceled</span>
+      case 'partially_completed':
+        return <span className="chip chip--partial">Partially completed</span>
+      case 'completed':
+        return <span className="chip chip--completed">Completed</span>
+      case 'failed':
+        return <span className="chip chip--failed">Failed</span>
+      default:
+        return null
+    }
   }
 
   const selectedBatchJob =
@@ -623,6 +659,7 @@ export function Batches() {
                   >
                     <span className="batch-card-name">{batch.name}</span>
                     {summaryChips(batch)}
+                    {batchStatusChip(batch.status)}
                     <span className="batch-card-chevron">
                       {expanded?.batchId === batch.batch_id ? '−' : '+'}
                     </span>
@@ -666,9 +703,16 @@ export function Batches() {
                         <button
                           type="button"
                           className="btn secondary small"
+                          disabled={
+                            cancelingId === batch.batch_id ||
+                            batch.status === 'canceling'
+                          }
                           onClick={() => setConfirmCancel(batch.batch_id)}
                         >
-                          Cancel batch
+                          {cancelingId === batch.batch_id ||
+                          batch.status === 'canceling'
+                            ? 'Canceling…'
+                            : 'Cancel batch'}
                         </button>
                         <button
                           type="button"

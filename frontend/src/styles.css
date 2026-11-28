@@ -3523,6 +3523,18 @@ button {
   background: var(--err-soft);
 }
 
+.chip--canceled {
+  color: #fcd34d;
+  border-color: rgba(251, 191, 36, 0.4);
+  background: rgba(251, 191, 36, 0.1);
+}
+
+.chip--partial {
+  color: #c4b5fd;
+  border-color: rgba(167, 139, 250, 0.4);
+  background: rgba(167, 139, 250, 0.1);
+}
+
 /* Queue: batch grouping */
 .queue-batch {
   background: var(--bg-panel);

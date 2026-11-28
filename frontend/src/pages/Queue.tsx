@@ -144,11 +144,16 @@ export function Queue() {
       else map.set(j.batch_id, [j])
     }
     // `jobs` is already newest-first, so first-appearance order is newest-first.
-    return [...map.entries()].map(([id, group]) => ({
-      id,
-      name: group[0].batch_name || id,
-      jobs: group,
-    }))
+    // Only batches that still have a non-terminal job belong in the active
+    // queue; a fully finished/canceled batch drops out here (it stays
+    // accessible from the Batches history page).
+    return [...map.entries()]
+      .filter(([, group]) => group.some((j) => !TERMINAL_STATUSES.includes(j.status)))
+      .map(([id, group]) => ({
+        id,
+        name: group[0].batch_name || id,
+        jobs: group,
+      }))
   }, [jobs])
 
   const selectedJob = jobs.find((j) => j.client_id === selectedClientId) ?? null
@@ -242,9 +247,8 @@ export function Queue() {
       queued: group.filter((j) =>
         ['pending', 'dispatching', 'queued'].includes(j.status),
       ).length,
-      failed: group.filter((j) =>
-        ['failed', 'interrupted'].includes(j.status),
-      ).length,
+      canceled: group.filter((j) => j.status === 'interrupted').length,
+      failed: group.filter((j) => j.status === 'failed').length,
     }
   }
 
@@ -356,6 +360,7 @@ export function Queue() {
                           <span className="chip chip--completed">✓ {s.completed}</span>
                           <span className="chip chip--running">▶ {s.running}</span>
                           <span className="chip chip--queued">⏳ {s.queued}</span>
+                          <span className="chip chip--canceled">⊘ {s.canceled}</span>
                           <span className="chip chip--failed">✗ {s.failed}</span>
                           <span className="chip">/ {s.total}</span>
                         </span>

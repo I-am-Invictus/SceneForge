@@ -161,6 +161,7 @@ class BatchSummary(BaseModel):
     completed: int
     running: int
     queued: int
+    canceled: int
     failed: int
 
 
@@ -170,5 +171,8 @@ class BatchOut(BaseModel):
     category: str
     workflow_id: str
     created_at: datetime
+    # Derived from the jobs' actual states: queued / running / canceling /
+    # completed / partially_completed / canceled / failed.
+    status: str
     summary: BatchSummary
     jobs: list[JobOut] = []

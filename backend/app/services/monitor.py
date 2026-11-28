@@ -4,12 +4,13 @@ import time
 from datetime import datetime, timezone
 
 import websockets
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from app.comfyui import ComfyUIError, comfyui_client
 from app.database.db import SessionLocal
 from app.models import Job
+from app.models.job import ACTIVE_STATUSES
 from app.models.setting import utcnow
 from app.services import generation
 from app.services import reset as reset_service
@@ -250,28 +251,57 @@ class JobMonitor:
         return None
 
     async def cancel(self, client_id: str) -> bool:
+        """Cancel one job. Returns True if a cancellation was issued/accepted.
+
+        Not-started jobs (no ComfyUI prompt yet) are stopped in place. Submitted
+        jobs get a ComfyUI interrupt; a *running* job is left for the monitor to
+        confirm the stop (via the ``execution_interrupted`` event or the periodic
+        resync) rather than being marked interrupted optimistically, so we never
+        report it canceled before ComfyUI has actually stopped it.
+        """
         with SessionLocal() as db:
             job = db.scalar(select(Job).where(Job.client_id == client_id))
-            if job is None:
+            if job is None or job.status not in ACTIVE_STATUSES:
                 return False
-            if job.status not in ("pending", "dispatching", "queued", "running"):
-                return False
-            # Not yet submitted to ComfyUI: nothing to interrupt — just stop it.
+            # Not yet submitted to ComfyUI: stop it in place. Compare-and-swap so
+            # a concurrent dispatch that just advanced it to queued+prompt_id is
+            # not clobbered; if that happened we fall through and interrupt there.
             if not job.comfyui_prompt_id:
-                job.status = "interrupted"
-                job.error = "Cancelled before it reached ComfyUI"
-                job.finished_at = utcnow()
+                res = db.execute(
+                    update(Job)
+                    .where(
+                        Job.id == job.id,
+                        Job.comfyui_prompt_id.is_(None),
+                        Job.status.in_(("pending", "dispatching", "queued")),
+                    )
+                    .values(
+                        status="interrupted",
+                        error="Cancelled before it reached ComfyUI",
+                        finished_at=utcnow(),
+                    )
+                )
                 db.commit()
-                return True
+                if res.rowcount > 0:
+                    return True
+                job = db.scalar(select(Job).where(Job.client_id == client_id))
+                if job is None or not job.comfyui_prompt_id:
+                    return False
             base_url = get_effective_settings(db)["comfyui_http_url"]
+            prompt_id = job.comfyui_prompt_id
+            was_running = job.status == "running"
         try:
-            await comfyui_client.interrupt(base_url, job.comfyui_prompt_id)
+            await comfyui_client.interrupt(base_url, prompt_id)
         except ComfyUIError:
             return False
+        if was_running:
+            # Leave it to the monitor to confirm; do not mark it canceled yet.
+            return True
+        # queued (submitted, still waiting): record the cancel now.
         with SessionLocal() as db:
             job = db.scalar(select(Job).where(Job.client_id == client_id))
-            if job is not None and job.status == "running":
+            if job is not None and job.status == "queued":
                 job.status = "interrupted"
+                job.error = "Canceled before it started"
                 job.finished_at = utcnow()
                 db.commit()
         return True

@@ -4,7 +4,7 @@ import json
 import uuid
 from pathlib import Path
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 import app.comfyui.registry as registry
@@ -226,12 +226,25 @@ async def dispatch_job(db: Session, job: Job) -> Job:
         db.commit()
         return job
 
-    # Crash guard: mark dispatching (committed) before the async ComfyUI work so
-    # a restart mid-dispatch can tell this job apart from a never-dispatched
-    # "pending" one and never re-submit it (which would run it twice).
-    job.status = "dispatching"
-    job.progress = 0.0
+    # Claim the job with a compare-and-swap: pending -> dispatching (committed)
+    # before the async ComfyUI work. This is the crash guard — a restart
+    # mid-dispatch can tell this job apart from a never-dispatched "pending" one
+    # and never re-submit it (which would run it twice). The conditional also
+    # means a batch cancel that lands here first wins and we abort without
+    # submitting, so a canceled job is never handed to ComfyUI.
+    res = db.execute(
+        update(Job)
+        .where(
+            Job.id == job.id,
+            Job.status == "pending",
+            Job.cancel_requested.is_(False),
+        )
+        .values(status="dispatching", progress=0.0)
+    )
     db.commit()
+    if res.rowcount == 0:
+        # Canceled (or removed) before we could claim it; do not dispatch.
+        return job
 
     base_url = get_effective_settings(db)["comfyui_http_url"]
     values = json.loads(job.inputs_json or "{}")
@@ -271,15 +284,32 @@ async def dispatch_job(db: Session, job: Job) -> Job:
             base_url, workflow, comfyui_client.monitor_client_id
         )
     except (ComfyUIError, JobError) as exc:
-        job.status = "failed"
-        job.error = str(exc)
-        job.finished_at = utcnow()
+        # Only fail if we still own it (still dispatching); a cancel that landed
+        # in the meantime already moved it to a terminal state and we must not
+        # overwrite that.
+        db.execute(
+            update(Job)
+            .where(Job.id == job.id, Job.status == "dispatching")
+            .values(status="failed", error=str(exc), finished_at=utcnow())
+        )
         db.commit()
         return job
 
-    job.comfyui_prompt_id = prompt_id
-    job.status = "queued"
+    # CAS dispatching -> queued. If it fails, the job was canceled while we were
+    # submitting: the prompt already reached ComfyUI, so interrupt it there and
+    # leave the job's (canceled) state untouched — never resurrect it to queued.
+    res = db.execute(
+        update(Job)
+        .where(Job.id == job.id, Job.status == "dispatching")
+        .values(status="queued", comfyui_prompt_id=prompt_id)
+    )
     db.commit()
+    if res.rowcount == 0:
+        try:
+            await comfyui_client.interrupt(base_url, prompt_id)
+        except ComfyUIError:
+            pass
+        return job
     return job
 
 

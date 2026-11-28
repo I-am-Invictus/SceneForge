@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from sqlalchemy import DateTime, Float, ForeignKey, Integer, String, Text
+from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.database.db import Base
@@ -44,6 +44,12 @@ class Job(Base):
     # A job with no batch is a normal single generation.
     batch_id: Mapped[str | None] = mapped_column(String(64), index=True)
     batch_name: Mapped[str | None] = mapped_column(String(200))
+    # Set when a batch cancellation is requested. Durable (survives restarts) so
+    # the dispatcher will never dispatch a ``pending`` job in a canceled batch,
+    # and startup recovery can finalize any that were left waiting. A job with no
+    # batch is never cancel-requested this way (individual cancels just interrupt
+    # it directly).
+    cancel_requested: Mapped[bool] = mapped_column(Boolean, default=False)
     status: Mapped[str] = mapped_column(String(20), default="pending", index=True)
     progress: Mapped[float] = mapped_column(Float, default=0.0)
     prompt: Mapped[str | None] = mapped_column(Text)

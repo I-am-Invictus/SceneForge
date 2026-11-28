@@ -22,6 +22,7 @@ from app.comfyui.adapter import WorkflowAdapter
 from app.comfyui.registry import load_template
 from app.config import get_settings
 from app.models import AssetFile, Job, RegisteredWorkflow
+from app.models.job import ACTIVE_STATUSES
 from app.schemas import JobError
 from app.schemas.jobs import BatchCreateRequest
 from app.services import generation, job_outputs
@@ -102,8 +103,45 @@ def _summary(jobs: list[Job]) -> dict:
         "completed": sum(1 for j in jobs if j.status == "completed"),
         "running": sum(1 for j in jobs if j.status == "running"),
         "queued": sum(1 for j in jobs if j.status in ("pending", "dispatching", "queued")),
-        "failed": sum(1 for j in jobs if j.status in ("failed", "interrupted")),
+        "canceled": sum(1 for j in jobs if j.status == "interrupted"),
+        "failed": sum(1 for j in jobs if j.status == "failed"),
     }
+
+
+def batch_status(jobs: list[Job]) -> str:
+    """Derive an accurate batch status from the actual states of its jobs.
+
+    A batch is just a group of jobs; this rollup reflects reality:
+
+    - ``canceling``  — a cancellation was requested but some jobs are not yet
+      terminal (the batch is being torn down).
+    - ``running`` / ``queued`` — actively executing / waiting, not being canceled.
+    - Once every job is terminal: ``completed`` (all completed),
+      ``partially_completed`` (some completed, some canceled/failed),
+      ``canceled`` (none completed, at least one canceled or a cancel was
+      requested), else ``failed``.
+
+    A mix of completed and canceled jobs is therefore ``partially_completed`` —
+    never incorrectly reported as fully canceled or fully completed.
+    """
+    total = len(jobs)
+    if total == 0:
+        return "queued"
+    completed = sum(1 for j in jobs if j.status == "completed")
+    interrupted = sum(1 for j in jobs if j.status == "interrupted")
+    running = sum(1 for j in jobs if j.status == "running")
+    cancel_requested = any(j.cancel_requested for j in jobs)
+    if any(j.status in ACTIVE_STATUSES for j in jobs):
+        if cancel_requested:
+            return "canceling"
+        return "running" if running else "queued"
+    if completed == total:
+        return "completed"
+    if completed > 0:
+        return "partially_completed"
+    if cancel_requested or interrupted > 0:
+        return "canceled"
+    return "failed"
 
 
 async def create_batch(
@@ -210,16 +248,31 @@ def list_batches(db: Session, limit: int = 50) -> list[tuple[str, list[Job]]]:
 
 
 async def cancel_batch(db: Session, batch_id: str) -> list[Job]:
-    """Cancel every non-terminal job in the batch (existing cancel behavior).
+    """Request cancellation of the whole batch, then stop every active job.
 
-    Not-started jobs are interrupted in place; started jobs are interrupted in
-    ComfyUI. Completed/failed jobs are left untouched.
+    Idempotent: re-running just re-asserts the marker and re-issues interrupts
+    for any job still active. Completed/failed jobs are never touched, so their
+    outputs are preserved.
+
+    The durable ``cancel_requested`` marker is committed first, so the dispatcher
+    stops dispatching this batch's pending jobs immediately; the per-job stops
+    that follow finalize the ones already in flight (not-started ones in place,
+    submitted ones via the ComfyUI interrupt, with running jobs confirmed by the
+    monitor).
     """
     jobs = _jobs_for_batch(db, batch_id)
     if not jobs:
         raise JobError(404, "Batch not found")
+    # 1) Mark the batch as cancellation-requested (durable + idempotent). This is
+    #    the guard that keeps the dispatcher from dispatching any remaining
+    #    pending job in the batch, now and across restarts.
     for job in jobs:
-        if job.status in ("pending", "dispatching", "queued", "running"):
+        job.cancel_requested = True
+    db.commit()
+    db.expire_all()
+    # 2) Stop / interrupt every job that is still active.
+    for job in _jobs_for_batch(db, batch_id):
+        if job.status in ACTIVE_STATUSES:
             await job_monitor.cancel(job.client_id)
     db.expire_all()
     return _jobs_for_batch(db, batch_id)

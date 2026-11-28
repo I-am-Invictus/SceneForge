@@ -22,6 +22,7 @@ def _to_batch_out(
         category=representative.category,
         workflow_id=representative.workflow_id,
         created_at=min(j.created_at for j in jobs),
+        status=batch.batch_status(jobs),
         summary=BatchSummary(**batch._summary(jobs)),
         jobs=[_serialize(j) for j in jobs] if with_jobs else [],
     )

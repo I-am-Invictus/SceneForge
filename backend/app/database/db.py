@@ -48,6 +48,10 @@ def migrate_legacy_columns(target_engine=None) -> None:
                 conn.exec_driver_sql(
                     "ALTER TABLE jobs ADD COLUMN batch_name VARCHAR(200)"
                 )
+            if "cancel_requested" not in job_columns:
+                conn.exec_driver_sql(
+                    "ALTER TABLE jobs ADD COLUMN cancel_requested BOOLEAN NOT NULL DEFAULT 0"
+                )
 
 
 def init_db() -> None:

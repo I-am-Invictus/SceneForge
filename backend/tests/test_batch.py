@@ -417,5 +417,5 @@ def test_service_create_batch_uses_default_name_and_summary():
     assert len(jobs) == 1
     assert jobs[0].batch_id == batch_id
     assert batch._summary(jobs) == {
-        "total": 1, "completed": 0, "running": 0, "queued": 1, "failed": 0
+        "total": 1, "completed": 0, "running": 0, "queued": 1, "canceled": 0, "failed": 0
     }
