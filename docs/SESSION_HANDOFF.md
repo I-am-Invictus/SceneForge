@@ -47,8 +47,9 @@ ComfyUI directly; everything goes through the backend over localhost.
 - **Phase 6 (character swap UI):** DONE, verified live. See "Phase 6 implementation" below.
 - **Gallery Collections + gallery image viewer + reference-management generalization:** DONE, verified live (backend 80 tests + production smoke/acceptance). See "Gallery Collections (this session)" below.
 - **Phase 7 (workflow management):** DONE, verified live (101 backend tests + production acceptance on thor128-2). See "Phase 7 implementation" below.
-- **Upload cache-aliasing bug + image-data reset:** DONE, verified live (103 backend tests, 56-check upload acceptance, 13-check regression with a real inference, persistence across restart). Production image data was reset to empty per user authorization. See "Upload cache-aliasing fix + image-data reset (this session)" below.
-- Phase 8 (unified generation history): not started.
+ - **Upload cache-aliasing bug + image-data reset:** DONE, verified live (103 backend tests, 56-check upload acceptance, 13-check regression with a real inference, persistence across restart). Production image data was reset to empty per user authorization. See "Upload cache-aliasing fix + image-data reset (this session)" below.
+ - **Job queue + ComfyUI dispatcher, character/scene batch generation, and reliable batch cancellation:** DONE, verified live (155 backend tests; `tsc && vite build` clean; real-inference cancel verified on thor128-2). See "Job queue + ComfyUI dispatcher", "Character & Scene batch generation", and "Batch cancellation fix" below.
+ - Phase 8 (unified generation history): not started.
 
 ## STANDING REQUIREMENT — Gallery before/after comparison (Phases 4–6)
 
@@ -803,12 +804,97 @@ count chips, plus a small "batch" chip on each job row.
 
 **Tests** (`tests/test_batch.py`, 14): both directions create N jobs with the
 correct references; exact non-default reference ids recorded; universal
-instructions + each subject variant produce the right prompt on every job;
-removing a combination creates fewer jobs; wrong-kind / missing references
-reject atomically; a partial dispatch failure doesn't block siblings; cancel
-leaves completed jobs; remove keeps completed and drops pending; restart + double
-dispatch never duplicates; list/detail/`?batch_id=` grouping. Full suite: 145
-passing.
+ instructions + each subject variant produce the right prompt on every job;
+ removing a combination creates fewer jobs; wrong-kind / missing references
+ reject atomically; a partial dispatch failure doesn't block siblings; cancel
+ leaves completed jobs; remove keeps completed and drops pending; restart + double
+ dispatch never duplicates; list/detail/`?batch_id=` grouping. Full suite: 145
+ passing.
+
+## Batch cancellation fix (this session)
+
+Canceling a batch had to be **reliable and accurate**: every job in the batch
+must stop, a not-started job must never be handed to ComfyUI, a running job must
+not be reported canceled before ComfyUI actually stops it, and the batch must
+show a truthful status. The old path (`cancel_batch` → `monitor.cancel` per job)
+had several races: the dispatcher could still dispatch a pending job whose batch
+was being canceled; `dispatch_job` committed `dispatching` unconditionally so a
+cancel landing mid-dispatch lost the update (and could resurrect a canceled job
+to `queued`); a running job was marked `interrupted` optimistically before
+ComfyUI confirmed; and the Queue tab kept showing fully-finished batches.
+
+**Durable cancel marker** (`models/job.py`): `Job.cancel_requested` (bool,
+default `False`; `migrate_legacy_columns` adds it). This is the single durable
+source of truth that a batch's cancellation was requested, and it survives
+restarts. It is NOT a Batch-table column — a batch has no row, so the marker
+lives on each job.
+
+**Dispatcher guard** (`services/dispatcher.py`): the pending SELECT now
+excludes `cancel_requested` jobs, and the per-job re-check re-reads the flag
+before `dispatch_job`. This is what guarantees a canceled batch's pending jobs
+are never dispatched, now and across restarts.
+
+**Compare-and-swap dispatch** (`services/generation.py::dispatch_job`): every
+state transition is a conditional `UPDATE … WHERE status=<expected>`:
+`pending→dispatching` (also requires `cancel_requested IS FALSE` — a cancel that
+landed first wins and we abort without submitting), `dispatching→queued`, and
+`dispatching→failed`. If the `dispatching→queued` CAS fails, the prompt already
+reached ComfyUI, so it is `/interrupt`ed there and the job's (canceled) state is
+left untouched — never resurrected to `queued`. This closes the lost-update race
+on both sides.
+
+**Accurate cancel** (`services/monitor.py::cancel`): not-started jobs (no
+`comfyui_prompt_id`) are interrupted in place via a CAS that can't clobber a job
+a concurrent dispatch just advanced. Submitted jobs get a ComfyUI `/interrupt`;
+a **running** job is then left for the monitor to confirm the stop (via the WS
+`execution_interrupted` event or the periodic resync, which reads
+`history.status.status_str == "interrupted"`) rather than being marked
+`interrupted` early. A **queued** (submitted, still waiting) job is recorded
+`interrupted` after the interrupt, since ComfyUI clears it from the queue.
+
+**`cancel_batch`** (`services/batch.py`): sets `cancel_requested=True` on every
+job in **one commit** (the dispatcher stops dispatching the batch immediately),
+then stops each still-active job via `monitor.cancel`. Idempotent — re-running
+just re-asserts the marker and re-issues interrupts; completed/failed jobs and
+their outputs are never touched.
+
+**Restart recovery** (`dispatcher.py::reconcile_interrupted`): a `pending` job
+with `cancel_requested` is finalized `interrupted` (the dispatcher will never
+pick it up); a stuck `dispatching` job with no `comfyui_prompt_id` is
+`interrupted` (not `failed`) when `cancel_requested`, else `failed` as before.
+
+**Truthful status** (`services/batch.py::batch_status`): a batch status is
+derived from its jobs' actual states — `canceling` (a cancel was requested but
+some jobs aren't terminal yet), `running`/`queued` (active, not canceling), and
+once all terminal: `completed` / `partially_completed` (some completed, some
+canceled/failed) / `canceled` / `failed`. A mix of completed and canceled jobs is
+`partially_completed`, never reported as fully canceled or completed.
+`BatchSummary` gains `canceled` (= `interrupted` count), split out of the old
+`failed`. `BatchOut` gains `status`.
+
+**Frontend**: `types/jobs.ts` adds `Batch.status` + `BatchSummary.canceled`.
+The **Queue** tab's "Batches" section now filters to batches with ≥1 non-terminal
+job (finished/canceled batches drop out; they remain on the Batches history
+page). The **Batches** tab shows the new status chip, a `canceled` count chip,
+an optimistic "Canceling…" state with the cancel button disabled while in
+progress, and keeps the card expanded so the live status updates are visible.
+New chip styles `.chip--canceled` / `.chip--partial` in `styles.css`.
+
+**Tests** (`tests/test_batch_cancel.py`, 10): pending-batch cancel → all
+`interrupted` + status `canceled` + dispatcher never submits; idempotent cancel;
+cancel of a running job issues the interrupt but leaves it `running` until
+confirmed; cancel of a queued job interrupts + marks; `dispatch_job` aborts for a
+canceled pending job; restart recovers canceled `pending` and `dispatching`
+jobs as `interrupted`; `batch_status` derivation (all cases); `canceling`→
+`canceled` transition; mixed completed+canceled → `partially_completed`. Full
+suite: 155 passing. `tsc && vite build` clean.
+
+**Live verification (thor128-2, real inference)**: (1) fast cancel of a 12-job
+batch created+canceled in 0.15s → all 12 `interrupted`, none dispatched, status
+`canceled`; (2) cancel a 4-job batch while 1 was `running` in ComfyUI → cancel
+returned `canceling` (running job left unconfirmed), 3 queued jobs interrupted,
+then the monitor confirmed the running stop ~1s later → status `canceled`,
+ComfyUI `/queue` drained to empty, no job completed, no orphaned outputs.
 
 ## Conventions
 
@@ -821,4 +907,4 @@ passing.
 
 - Reboot survival of `sceneforge.service` never explicitly verified (restart survival is).
 - ComfyUI `server.client_id` is global last-write-wins; if the user's ComfyUI UI submits prompts concurrently, SceneForge WS events may miss — the periodic resync covers this (jobs still complete, possibly slightly later).
-- Queue: submit-time validation is intentionally ComfyUI-free and lightweight (required inputs + image `AssetFile` existence); type/deeper structural errors surface at **dispatch** time as a job `failed` with the specific message, not as a submit-time 4xx. A job that crashes in the brief `dispatching` window (between marking and the `/prompt` commit) is **failed, not re-run** (safe no-duplicate choice). The dispatcher drains ≤`DISPATCH_BATCH` jobs/`DISPATCH_INTERVAL`, so a very large burst takes a few seconds to fully hand to ComfyUI (ComfyUI then runs them FIFO).
+- Queue: submit-time validation is intentionally ComfyUI-free and lightweight (required inputs + image `AssetFile` existence); type/deeper structural errors surface at **dispatch** time as a job `failed` with the specific message, not as a submit-time 4xx. A job that crashes in the brief `dispatching` window (between marking and the `/prompt` commit) is **failed, not re-run** (safe no-duplicate choice); if its batch was being canceled it is `interrupted` instead so the batch's final status reads correctly (see Batch cancellation fix). The dispatcher drains ≤`DISPATCH_BATCH` jobs/`DISPATCH_INTERVAL`, so a very large burst takes a few seconds to fully hand to ComfyUI (ComfyUI then runs them FIFO).
