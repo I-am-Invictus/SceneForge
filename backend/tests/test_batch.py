@@ -124,7 +124,9 @@ def _mock_comfyui(monkeypatch, *, submit="p", submit_mock=None):
     monkeypatch.setattr(
         comfyui_client, "get_queue", AsyncMock(return_value={"running": [], "pending": []})
     )
-    monkeypatch.setattr(comfyui_client, "upload_image", AsyncMock(return_value="sf_up.png"))
+    monkeypatch.setattr(
+        comfyui_client, "upload_image", AsyncMock(return_value=("sf_up.png", None))
+    )
     if submit_mock is not None:
         monkeypatch.setattr(comfyui_client, "submit_prompt", submit_mock)
     else:

@@ -141,7 +141,9 @@ def test_dispatch_job_aborts_for_canceled_pending(monkeypatch):
     # the claim CAS fails and the job is never submitted to ComfyUI.
     submit_mock = AsyncMock(return_value="p")
     monkeypatch.setattr(comfyui_client, "submit_prompt", submit_mock)
-    monkeypatch.setattr(comfyui_client, "upload_image", AsyncMock(return_value="sf.png"))
+    monkeypatch.setattr(
+        comfyui_client, "upload_image", AsyncMock(return_value=("sf.png", None))
+    )
     with TestClient(app) as client:
         batch_id = _make_batch(client, n_jobs=1)
     with SessionLocal() as db:

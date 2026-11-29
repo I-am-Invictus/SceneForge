@@ -50,6 +50,20 @@ class Job(Base):
     # batch is never cancel-requested this way (individual cancels just interrupt
     # it directly).
     cancel_requested: Mapped[bool] = mapped_column(Boolean, default=False)
+    # The ComfyUI input-file names this job uploaded (a JSON list of the exact
+    # names ComfyUI stored them under). Tracked explicitly — not inferred from a
+    # filename pattern — so cleanup deletes exactly the copies SceneForge made.
+    # Empty ("[]") for jobs that never dispatched, or created before tracking.
+    comfyui_input_files: Mapped[str] = mapped_column(Text, default="[]")
+    # Set once this (terminal) job's ComfyUI artifacts — uploaded input copies,
+    # safely-retrieved generated outputs, intermediate temp files, and its
+    # history entry — have been cleaned up. The periodic sweep only acts on
+    # jobs where this is still false, so cleanup runs exactly once per job.
+    comfyui_cleaned: Mapped[bool] = mapped_column(Boolean, default=False)
+    # How many times the cleanup sweep has tried this job. Bounds retries so a
+    # persistently-failing cleanup (e.g. a locked file) is eventually given up
+    # on and logged, rather than retried on every sweep forever.
+    comfyui_cleanup_attempts: Mapped[int] = mapped_column(Integer, default=0)
     status: Mapped[str] = mapped_column(String(20), default="pending", index=True)
     progress: Mapped[float] = mapped_column(Float, default=0.0)
     prompt: Mapped[str | None] = mapped_column(Text)

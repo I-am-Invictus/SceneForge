@@ -114,7 +114,7 @@ def test_resync_reports_real_error_from_history(monkeypatch):
 
 def test_submit_uses_stable_monitor_client_id(monkeypatch):
     monkeypatch.setattr(
-        comfyui_client, "upload_image", AsyncMock(return_value="sf_x.png")
+        comfyui_client, "upload_image", AsyncMock(return_value=("sf_x.png", None))
     )
     captured: dict = {}
 

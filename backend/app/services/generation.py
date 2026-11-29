@@ -252,6 +252,9 @@ async def dispatch_job(db: Session, job: Job) -> Job:
     try:
         image_filenames: dict[str, str] = {}
         source_dims: tuple[int, int] | None = None
+        # Track every input copy we hand to ComfyUI so cleanup can delete exactly
+        # these later (ownership by record, not by filename pattern).
+        tracked: list[dict] = json.loads(job.comfyui_input_files or "[]")
         for name, mapping in spec.inputs.items():
             if mapping.type != "image" or name not in values:
                 continue
@@ -261,10 +264,31 @@ async def dispatch_job(db: Session, job: Job) -> Job:
                 db, {"asset_file_id": file_id}
             )
             upload_name = f"sf_{uuid.uuid4().hex[:12]}{extension}"
-            comfyui_name = await comfyui_client.upload_image(
-                base_url, upload_name, data, f"image/{extension.lstrip('.')}"
-            )
+            # Record the intended name *before* uploading so a crash between the
+            # upload landing in ComfyUI and this commit still leaves a tracked,
+            # cleanable copy — never an orphan.
+            tracked.append({"name": upload_name, "subfolder": "", "asset_id": None})
+            job.comfyui_input_files = json.dumps(tracked)
+            db.commit()
+            try:
+                comfyui_name, asset_id = await comfyui_client.upload_image(
+                    base_url, upload_name, data, f"image/{extension.lstrip('.')}"
+                )
+            except (ComfyUIError, JobError):
+                # Upload failed: drop the pre-tracked entry (nothing was created).
+                tracked.pop()
+                job.comfyui_input_files = json.dumps(tracked)
+                db.commit()
+                raise
             image_filenames[name] = comfyui_name
+            rec = tracked[-1]
+            if comfyui_name != upload_name or asset_id is not None:
+                # ComfyUI renamed the file or registered an asset record — keep
+                # the tracking accurate.
+                rec["name"] = comfyui_name
+                rec["asset_id"] = asset_id
+                job.comfyui_input_files = json.dumps(tracked)
+                db.commit()
             if source_dims is None:
                 source_dims = (width, height)
 

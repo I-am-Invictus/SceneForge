@@ -52,6 +52,18 @@ def migrate_legacy_columns(target_engine=None) -> None:
                 conn.exec_driver_sql(
                     "ALTER TABLE jobs ADD COLUMN cancel_requested BOOLEAN NOT NULL DEFAULT 0"
                 )
+            if "comfyui_input_files" not in job_columns:
+                conn.exec_driver_sql(
+                    "ALTER TABLE jobs ADD COLUMN comfyui_input_files TEXT NOT NULL DEFAULT '[]'"
+                )
+            if "comfyui_cleaned" not in job_columns:
+                conn.exec_driver_sql(
+                    "ALTER TABLE jobs ADD COLUMN comfyui_cleaned BOOLEAN NOT NULL DEFAULT 0"
+                )
+            if "comfyui_cleanup_attempts" not in job_columns:
+                conn.exec_driver_sql(
+                    "ALTER TABLE jobs ADD COLUMN comfyui_cleanup_attempts INTEGER NOT NULL DEFAULT 0"
+                )
 
 
 def init_db() -> None:

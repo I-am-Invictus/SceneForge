@@ -48,7 +48,7 @@ def test_submit_person_swap_end_to_end_mocked(monkeypatch):
     monkeypatch.setattr(
         comfyui_client,
         "upload_image",
-        AsyncMock(side_effect=lambda url, name, data, ct: name),
+        AsyncMock(side_effect=lambda url, name, data, ct: (name, None)),
     )
     submitted = {}
 
@@ -108,7 +108,7 @@ def test_submit_person_swap_end_to_end_mocked(monkeypatch):
 
 def test_submit_missing_required_input(monkeypatch):
     monkeypatch.setattr(
-        comfyui_client, "upload_image", AsyncMock(return_value="sf_scene.png")
+        comfyui_client, "upload_image", AsyncMock(return_value=("sf_scene.png", None))
     )
     monkeypatch.setattr(
         comfyui_client, "submit_prompt", AsyncMock(return_value="p")
@@ -194,7 +194,7 @@ def test_retrieve_outputs_saves_and_verifies(monkeypatch):
 
 def test_auto_source_size_for_image_edit(monkeypatch):
     monkeypatch.setattr(
-        comfyui_client, "upload_image", AsyncMock(return_value="sf_src.png")
+        comfyui_client, "upload_image", AsyncMock(return_value=("sf_src.png", None))
     )
     submitted = {}
 

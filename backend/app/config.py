@@ -24,6 +24,14 @@ class Settings(BaseSettings):
     # expand to more combinations than this is **rejected** (never truncated)
     # with a clear message telling the user to narrow the selection.
     sceneforge_max_batch_jobs: int = 500
+    # Filesystem root of the co-located ComfyUI install (the directory that
+    # contains ``input/``, ``output/`` and ``temp/``). When set, SceneForge
+    # deletes its own uploaded/generated/temporary files from these dirs once a
+    # job is terminal and safely retrieved, so they don't accumulate in
+    # ComfyUI. When unset, file deletion is skipped (history is still cleared
+    # over the API). ComfyUI's HTTP API in the deployed version does not expose
+    # file deletion, so this path is required for the file half of cleanup.
+    sceneforge_comfyui_storage_root: str | None = None
 
     @property
     def data_dirs(self) -> dict[str, Path]:

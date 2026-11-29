@@ -80,7 +80,16 @@ class ComfyUIClient:
 
     async def upload_image(
         self, base_url: str, filename: str, data: bytes, content_type: str
-    ) -> str:
+    ) -> tuple[str, str | None]:
+        """Upload an input image; return ``(stored_name, asset_id)``.
+
+        ``stored_name`` is the filename ComfyUI actually kept (it may rename on
+        collision) and is what later cleanup deletes. ``asset_id`` is set only
+        when ComfyUI's optional asset manager is enabled (the response carries an
+        ``asset`` object); it is ``None`` when the feature is off, which is the
+        common case. Both are returned so the caller can track exactly what it
+        created for later, ownership-safe cleanup.
+        """
         response = await self._request(
             base_url,
             "POST",
@@ -92,7 +101,31 @@ class ComfyUIClient:
         name = body.get("name")
         if not name:
             raise ComfyUIError(f"ComfyUI upload returned no name: {body}")
-        return name
+        asset = body.get("asset")
+        asset_id = asset.get("id") if isinstance(asset, dict) else None
+        return name, asset_id
+
+    async def clear_history(self, base_url: str, prompt_ids: list[str]) -> None:
+        """Remove the given prompt ids from ComfyUI's execution history.
+
+        This ComfyUI build exposes history removal as ``POST /history`` with a
+        ``{"delete": [id, ...]}`` body (there is no per-pid DELETE). Unknown ids
+        are ignored by ComfyUI, so this is safe to call idempotently.
+        """
+        if not prompt_ids:
+            return
+        await self._request(
+            base_url, "POST", "/history", json={"delete": list(prompt_ids)}
+        )
+
+    async def delete_asset(self, base_url: str, asset_id: str) -> None:
+        """Delete a ComfyUI asset-library record (best effort).
+
+        Only meaningful when ComfyUI's asset manager feature is enabled. When it
+        is off the endpoint returns 503, which the caller treats as a no-op
+        (the underlying file is removed separately).
+        """
+        await self._request(base_url, "DELETE", f"/api/assets/{asset_id}")
 
     async def submit_prompt(
         self, base_url: str, workflow: dict, client_id: str

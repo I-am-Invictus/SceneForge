@@ -10,8 +10,9 @@ from sqlalchemy.orm import Session
 from app.comfyui import ComfyUIError, comfyui_client
 from app.database.db import SessionLocal
 from app.models import Job
-from app.models.job import ACTIVE_STATUSES
+from app.models.job import ACTIVE_STATUSES, TERMINAL_STATUSES
 from app.models.setting import utcnow
+from app.services import comfyui_cleanup
 from app.services import generation
 from app.services import reset as reset_service
 from app.services.settings import get_effective_settings
@@ -160,70 +161,88 @@ class JobMonitor:
             urls = get_effective_settings(db)
             base_url = urls["comfyui_http_url"]
             active = list(
-                db.scalars(
-                    select(Job).where(Job.status.in_(("queued", "running")))
-                )
+                db.scalars(select(Job).where(Job.status.in_(("queued", "running"))))
             )
-            if not active:
+            # There may be nothing to reconcile, but terminal jobs still awaiting
+            # ComfyUI-artifact cleanup need this cycle to run as well.
+            pending_cleanup = (
+                db.scalar(
+                    select(Job.id)
+                    .where(
+                        Job.status.in_(TERMINAL_STATUSES),
+                        Job.comfyui_cleaned.is_(False),
+                    )
+                    .limit(1)
+                )
+                is not None
+            )
+            if not active and not pending_cleanup:
                 return
             try:
                 queue = await comfyui_client.get_queue(base_url)
             except ComfyUIError:
-                # Can't verify what's in flight; don't conclude anything is
-                # lost this cycle.
+                # Can't verify what's in flight (or clean anything) this cycle.
                 return
-            queued_ids: set[str] = set()
+            active_ids: set[str] = set()
             for item in list(queue.get("running", [])) + list(
                 queue.get("pending", [])
             ):
                 # Queue items are [number, prompt_id, prompt, extra, outputs].
                 if len(item) > 1 and isinstance(item[1], str):
-                    queued_ids.add(item[1])
-            for job in active:
-                if job.status == "queued" and not job.comfyui_prompt_id:
-                    if self._job_age_seconds(job) < SUBMIT_GRACE_SECONDS:
-                        # submit_generation is still assigning the prompt_id;
-                        # don't conclude the prompt was never submitted.
-                        continue
-                    job.status = "failed"
-                    job.error = "Prompt was never submitted to ComfyUI"
-                    job.finished_at = utcnow()
-                    continue
-                if not job.comfyui_prompt_id:
-                    continue
-                if job.comfyui_prompt_id in queued_ids:
-                    continue
-                try:
-                    history = await comfyui_client.get_history(
-                        base_url, job.comfyui_prompt_id
-                    )
-                except ComfyUIError:
-                    continue
-                if history is not None and history.get("outputs"):
-                    await self._complete(db, job)
-                elif history is None:
-                    if self._job_age_seconds(job) < LOST_GRACE_SECONDS:
-                        # Too new to be lost; the queue/history may not have
-                        # reflected this prompt yet.
-                        continue
-                    job.status = "failed"
-                    job.error = (
-                        "Lost: ComfyUI has no record of this prompt "
-                        "(it likely restarted before the job finished)"
-                    )
-                    job.finished_at = utcnow()
-                else:
-                    status_str = (history.get("status") or {}).get("status_str", "")
-                    if status_str == "interrupted":
-                        job.status = "interrupted"
-                        job.error = "Interrupted in ComfyUI"
-                    else:
-                        job.status = "failed"
-                        job.error = self._history_error(history) or (
-                            "Failed in ComfyUI"
-                        )
-                    job.finished_at = utcnow()
+                    active_ids.add(item[1])
+            if active:
+                await self._reconcile_active(db, active, base_url, active_ids)
+            # Now that active jobs are reconciled, remove the ComfyUI artifacts of
+            # terminal jobs (skipping any still in ComfyUI's live queue, so we
+            # never race an in-flight inference).
+            await comfyui_cleanup.sweep(db, base_url, active_ids)
             db.commit()
+
+    async def _reconcile_active(
+        self, db: Session, active: list[Job], base_url: str, active_ids: set[str]
+    ) -> None:
+        for job in active:
+            if job.status == "queued" and not job.comfyui_prompt_id:
+                if self._job_age_seconds(job) < SUBMIT_GRACE_SECONDS:
+                    # submit_generation is still assigning the prompt_id; don't
+                    # conclude the prompt was never submitted.
+                    continue
+                job.status = "failed"
+                job.error = "Prompt was never submitted to ComfyUI"
+                job.finished_at = utcnow()
+                continue
+            if not job.comfyui_prompt_id:
+                continue
+            if job.comfyui_prompt_id in active_ids:
+                continue
+            try:
+                history = await comfyui_client.get_history(
+                    base_url, job.comfyui_prompt_id
+                )
+            except ComfyUIError:
+                continue
+            if history is not None and history.get("outputs"):
+                await self._complete(db, job)
+            elif history is None:
+                if self._job_age_seconds(job) < LOST_GRACE_SECONDS:
+                    # Too new to be lost; the queue/history may not have
+                    # reflected this prompt yet.
+                    continue
+                job.status = "failed"
+                job.error = (
+                    "Lost: ComfyUI has no record of this prompt "
+                    "(it likely restarted before the job finished)"
+                )
+                job.finished_at = utcnow()
+            else:
+                status_str = (history.get("status") or {}).get("status_str", "")
+                if status_str == "interrupted":
+                    job.status = "interrupted"
+                    job.error = "Interrupted in ComfyUI"
+                else:
+                    job.status = "failed"
+                    job.error = self._history_error(history) or "Failed in ComfyUI"
+                job.finished_at = utcnow()
 
     @staticmethod
     def _job_age_seconds(job: Job) -> float:
