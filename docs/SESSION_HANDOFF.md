@@ -50,8 +50,8 @@ ComfyUI directly; everything goes through the backend over localhost.
  - **Upload cache-aliasing bug + image-data reset:** DONE, verified live (103 backend tests, 56-check upload acceptance, 13-check regression with a real inference, persistence across restart). Production image data was reset to empty per user authorization. See "Upload cache-aliasing fix + image-data reset (this session)" below.
   - **Job queue + ComfyUI dispatcher, character/scene batch generation, reliable batch cancellation, and all-reference batch expansion:** DONE, verified live (159 backend tests; `tsc && vite build` clean; real-inference cancel + all-reference image-to-ComfyUI verified on thor128-2). See "Job queue + ComfyUI dispatcher", "Character & Scene batch generation", "Batch cancellation fix", and "Batch generation now includes ALL references" below.
   - **ComfyUI image + history cleanup:** DONE, verified live (168 backend tests; real-inference cleanup of character swap / image modification / general generation / canceled jobs on thor128-2; manual ComfyUI files + asset-library originals preserved; 220-file `sf_*` backlog swept). See "ComfyUI image + history cleanup" below.
-  - **Batch history limited to the 25 most recent:** DONE, verified live (169 backend tests; DB-level creation-time ranking + limit; 27-batch real test on thor128-2 confirmed exactly 25 newest, older batches still accessible, creation + cancel intact). See "Batch history limited to the 25 most recent" below.
-  - Phase 8 (unified generation history): not started.
+   - **Batch history limited to the 25 most recent:** DONE, verified live (169 backend tests; DB-level creation-time ranking + limit; 27-batch real test on thor128-2 confirmed exactly 25 newest, older batches still accessible, creation + cancel intact). See "Batch history limited to the 25 most recent" below.
+   - **Phase 8 (unified generation history):** DONE — this is the final planned Phase 8 feature, so planned Phase 8 scope is complete. Replaced the "Planned · Phase 8" placeholder with a fully functional, searchable, filterable, paginated history of all past generations. 184 backend tests; `tsc && vite build` clean; real-inference across all 3 workflows + list/detail/filter/pagination verified against the production DB; restart + ComfyUI-cleanup regression clean. See "Generation History workspace" below.
 
 ## STANDING REQUIREMENT — Gallery before/after comparison (Phases 4–6)
 
@@ -1136,6 +1136,133 @@ Batches tab polls every 2.5s).
   exactly **25** in newest-first creation order with the 2 oldest + all 9
   pre-existing batches excluded; an excluded batch and a pre-existing batch were
   both still fully accessible. Test batches were cleaned up afterwards.
+
+## Generation History workspace — final Phase 8 feature (this session)
+
+Replaced the "Planned · Phase 8" placeholder (the `/history` route already
+existed in the sidebar/router) with a fully functional, searchable, filterable,
+paginated record of **all** past generation activity: general generation, image
+modification, character swap, individual batch jobs, and jobs in completed /
+canceled / failed batches. Selecting an entry opens a detail view with the
+source/character/scene references used, the generated outputs (before/after
+comparison + focused viewer), and the full configuration / workflow / execution
+record — enough to understand exactly how each historical result was produced.
+
+**Architecture — read-only over the existing `jobs` table.** Every generation is
+already a `jobs` row, so history is a query over that table; there is **no new
+table and no migration**. Per-generation parameters live in `jobs.inputs_json`
+(image inputs recorded as `{"asset_file_id": <id>}`), the main text in
+`jobs.prompt`, and workflow + version + batch + timestamps are columns. Sampler /
+scheduler are **not** stored per job (they're baked into the workflow template),
+so the detail endpoint reads them from the job's **pinned**
+`workflows/<category>/<id>/versions/<N>/workflow.json` (the KSampler /
+KSamplerAdvanced node) — accurate for that exact version, and `null` (never
+fabricated) if the template is gone.
+
+**Backend — `app/services/history.py` + `app/api/history.py` (new):**
+- `GET /api/history` — server-side filters, freely **combinable** (AND):
+  `category`, `status`, `batch_id`, `character_id`, `scene_id`, `source_id`,
+  free-text `q` (searches `prompt`, `batch_name`, `workflow_name`,
+  `inputs_json`), and inclusive calendar-date range `date_from` / `date_to`
+  (whole-day, `time.min`→`time.max`). Character/scene/source filters match the
+  recorded `asset_file_id`s of the named asset via **SQLite JSON1**
+  (`json_extract(inputs_json, '$.character_1.asset_file_id') IN (subquery)`), so
+  a multi-reference asset matches on any of its files. Ordered by `id DESC`
+  (== reverse submission order, since `created_at` is `utcnow()` at insert —
+  the same convention as `GET /api/jobs`), paged by `limit` (default 30, cap
+  100) + `offset`. The response is a `HistoryPage`
+  (`{items, total, limit, offset, has_more}`); `total` is computed only on the
+  first page (`offset==0`) to keep incremental loads cheap. **No retention
+  limit** — older records stay queryable at any offset; nothing is deleted.
+- `GET /api/history/{client_id}` — the full `JobOut` (reuses `api/jobs._serialize`)
+  plus `references[]` (the resolved `source_image` / `scene_image` /
+  `character_1` from `inputs_json`, each with asset name/kind, thumbnail +
+  original URLs, and an `available` flag) and `sampler` / `scheduler` from the
+  pinned template. A reference whose `AssetFile`/`Asset` has since been deleted
+  is **still returned with `available:false`** (no URL), so history survives
+  asset deletion instead of dropping the association or crashing.
+
+**Data integrity:** history is strictly read-only — it references the existing
+`JobOutput` / `AssetFile` rows and their existing media URLs
+(`/media/job-thumbnails/…`, `/media/job-assets/…`, `/media/thumbnails/…`,
+`/media/assets/…`), so it **duplicates no image files** and preserves gallery /
+starred / output relationships. Missing files/thumbnails 404 at the media layer
+and the UI shows a placeholder (the card `Thumb` and the comparison both degrade
+gracefully on `<img onError>`); the detail's `ImageComparison` already degrades
+to generated-only when the original is gone. The batch-25 display limit is
+untouched and does **not** restrict individual job history (a batch's jobs are
+all reachable via `GET /api/history?batch_id=…`, which the detail's "View all
+jobs in this batch" button deep-links to).
+
+**Frontend:**
+- `src/pages/History.tsx` (rewritten) — list page: a compact toolbar
+  (debounced search + Type/Status/Character/Scene/Batch selects + From/To date
+  inputs + "Clear filters"), a card grid (thumbnail with missing-file fallback,
+  category, status pill, 2-line prompt, character/scene chips, timestamp,
+  output count, batch name), **incremental "Load more"** loading, and
+  loading/empty/error states. Filters seed from the **URL query** (deep links),
+  so the batch detail's "view all jobs in this batch" lands pre-filtered.
+- `src/pages/HistoryDetail.tsx` (new) — detail view: before/after
+  `ImageComparison` with an output picker, a **focused image viewer**
+  (`HistoryImageViewer`, reusing the gallery-viewer styles) spanning references
+  + results, "References used" cards (deleted refs show "no longer available"),
+  and configuration / workflow / execution sections. Unrecorded values render as
+  a dim `—` (clearly distinct from recorded values).
+- `src/components/HistoryImageViewer.tsx`, `src/utils/dates.ts` (new); types +
+  `listHistory` / `getHistoryDetail` in `types/jobs.ts` + `services/jobs.ts`;
+  CSS in `styles.css` (`.history-*`, responsive at the 860px breakpoint → single
+  column). `src/App.tsx` adds the `/history/:id` route. No other navigation or
+  pages were changed.
+
+**Files:**
+- `backend/app/services/history.py`, `backend/app/api/history.py` (new);
+  `backend/app/main.py` (register `history_router`); `backend/app/schemas/jobs.py`
+  (`HistoryEntry`, `HistoryPage`, `HistoryCardRef`, `HistoryRef`, `HistoryDetail`).
+- `backend/tests/test_history.py` (new, 15 tests).
+- `frontend/src/pages/History.tsx`, `HistoryDetail.tsx`, `HistoryImageViewer.tsx`,
+  `utils/dates.ts`, `services/jobs.ts`, `types/jobs.ts`, `App.tsx`, `styles.css`.
+
+**Tests / verification:**
+- 15 new backend tests → **184 passing** total; `tsc && vite build` clean.
+  Coverage: reverse-chronological order + no-retention paging (35 jobs); entry
+  shape + output count; each generation type (general / image-modification /
+  character-swap with references resolved); multi-job + partially-completed
+  batches (all jobs individually listed, batch association shown); failed +
+  canceled (`interrupted`) jobs; combinable filters; text search across
+  prompt/batch/workflow; inclusive whole-day date range; character/scene asset
+  filters (incl. a 2-file character asset matching on a non-default file); a
+  deleted source asset (reference preserved as `available:false`, no crash);
+  pinned-version sampler/scheduler (real v1 template) + graceful `null` for a
+  ghost version; 404 for unknown job.
+- **Live (thor128-2, production DB, ~190 jobs):** list returns correct
+  totals/refs/thumbnails; `category`, `status`, JSON1 `character_id` /
+  `scene_id` filters return correct subsets; detail resolves scene+character
+  refs (available, with URLs) and reads sampler/scheduler per pinned template
+  (euler/simple for swap+gen, sa_solver/beta for edit). **Real inference** of one
+  job per workflow all completed and appeared in history with correct refs /
+  sampler / timestamps. Regression: `GET /api/batches` (25-limit),
+  `GET /api/galleries`, `GET /api/jobs`, asset media (comparison source) and the
+  `/history` SPA route all good; the 3 new jobs show `comfyui_cleaned=True`
+  (cleanup intact); a clean service restart boots healthy with no startup errors
+  and history works. No log errors.
+
+**Known limitations:**
+- History ordering is by `id DESC` (monotonic submission order), not `created_at`
+  — identical in practice (`created_at` is `utcnow()` at insert); a date-range
+  filter with no matching index is a table scan, negligible at this scale.
+- The mobile layout is covered by the 860px responsive rules (single-column
+  detail, wrapping toolbar, shared hamburger nav) but was **not** visually
+  verified in a mobile browser in this environment.
+- A deleted reference's image bytes can no longer be re-served (the `AssetFile`
+  row is gone; media is keyed by that row id), so it shows "no longer
+  available" — the association and metadata are preserved, which is what the data
+  model supports.
+
+**Final architecture note:** this completes the planned **Phase 8** scope. There
+is deliberately no separate history table — the `jobs` table is the single source
+of truth and history is a server-side, filterable, paginated read over it,
+augmented by the on-disk pinned workflow templates (for sampler/scheduler) and
+the existing asset/output media. No development phase should follow this.
 
 ## Conventions
 
