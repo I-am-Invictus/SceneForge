@@ -50,6 +50,7 @@ ComfyUI directly; everything goes through the backend over localhost.
  - **Upload cache-aliasing bug + image-data reset:** DONE, verified live (103 backend tests, 56-check upload acceptance, 13-check regression with a real inference, persistence across restart). Production image data was reset to empty per user authorization. See "Upload cache-aliasing fix + image-data reset (this session)" below.
   - **Job queue + ComfyUI dispatcher, character/scene batch generation, reliable batch cancellation, and all-reference batch expansion:** DONE, verified live (159 backend tests; `tsc && vite build` clean; real-inference cancel + all-reference image-to-ComfyUI verified on thor128-2). See "Job queue + ComfyUI dispatcher", "Character & Scene batch generation", "Batch cancellation fix", and "Batch generation now includes ALL references" below.
   - **ComfyUI image + history cleanup:** DONE, verified live (168 backend tests; real-inference cleanup of character swap / image modification / general generation / canceled jobs on thor128-2; manual ComfyUI files + asset-library originals preserved; 220-file `sf_*` backlog swept). See "ComfyUI image + history cleanup" below.
+  - **Batch history limited to the 25 most recent:** DONE, verified live (169 backend tests; DB-level creation-time ranking + limit; 27-batch real test on thor128-2 confirmed exactly 25 newest, older batches still accessible, creation + cancel intact). See "Batch history limited to the 25 most recent" below.
   - Phase 8 (unified generation history): not started.
 
 ## STANDING REQUIREMENT — Gallery before/after comparison (Phases 4–6)
@@ -1074,6 +1075,67 @@ files, persisted outputs, and history entries.
 - Non-`sf_*` ComfyUI files (manual uploads / generations) are never touched.
 - If ComfyUI's asset feature were enabled, `upload_image` would return a real
   `asset_id` and cleanup would additionally call `DELETE /api/assets/{id}`.
+
+## Batch history limited to the 25 most recent (this session)
+
+The batch listing now shows only the **25 most recently created batches** by
+default, ranked by batch **creation time** (not last activity / completion),
+with the limit applied in the **database query** rather than by loading every
+batch job and filtering in the client.
+
+**Creation time, and how it's computed** — a batch has no row of its own (it is
+a group of jobs sharing a `batch_id`), so its creation time is the earliest of
+its jobs' `created_at` (the moment the first job was made — the same value the
+batch's `created_at` field displays). The previous `list_batches` loaded up to
+1000 batch jobs and ranked in Python by `max(job.id)` (the newest job's id); it
+is now a grouped SQL ranking + limit:
+
+```sql
+SELECT batch_id, MIN(created_at)
+FROM jobs WHERE batch_id IS NOT NULL
+GROUP BY batch_id
+ORDER BY MIN(created_at) DESC, MAX(id) DESC   -- MAX(id) tie-break keeps it stable
+LIMIT <n>
+```
+
+followed by a second query that loads only the selected batches' jobs (needed
+for each batch's summary/status). The `MAX(id)` tie-break makes the order
+deterministic when two batches share a creation timestamp, so a refresh never
+reorders, skips, or duplicates a batch. Default `limit` is **25** (capped at
+100); the `limit` query param is still overridable.
+
+**Files:**
+- `backend/app/services/batch.py::list_batches` — the grouped SQL ranking +
+  limit (default 25).
+- `backend/app/api/batches.py` — `GET /api/batches` default `limit=25`.
+- `frontend/src/services/jobs.ts` — `BATCH_HISTORY_LIMIT = 25`; `listBatches`
+  default.
+- `frontend/src/pages/Batches.tsx` — the Batches tab passes `BATCH_HISTORY_LIMIT`.
+- `frontend/src/pages/Queue.tsx` — the Queue tab's "Batches" section now sorts
+  by the same creation-time key (a batch's earliest job `created_at`), so the
+  Queue and batch-history views present batches in the same order. It still
+  shows only *active* batches (those with a non-terminal job) by design.
+
+**Not changed:** older batches and their jobs/outputs/history are never deleted;
+`GET /api/batches/{id}` and `GET /api/jobs?batch_id=` still return any batch in
+full regardless of the 25 limit; individual job-history limits/retention are
+untouched. A newly created batch appears at the top on the next poll (the
+Batches tab polls every 2.5s).
+
+**Tests / verification:**
+- `backend/tests/test_batch.py::test_list_batches_limits_to_25_newest_by_creation_timestamp`
+  seeds 30 single-job batches whose **id order is the reverse of their
+  `created_at` order** (proving the ranking is by `created_at`, not id); asserts
+  the default returns exactly the 25 newest in creation order, the oldest
+  (highest-id) batch is excluded, a smaller `limit` also ranks by `created_at`,
+  and no jobs are deleted; the excluded batch is still reachable via
+  `GET /api/batches/{id}` and `GET /api/jobs?batch_id=`.
+- Full backend suite **169 passing**; `tsc && vite build` clean.
+- **Live (thor128-2):** created 27 single-job batches (canceled immediately —
+  all 27 `interrupted`, no real inference), then `GET /api/batches` returned
+  exactly **25** in newest-first creation order with the 2 oldest + all 9
+  pre-existing batches excluded; an excluded batch and a pre-existing batch were
+  both still fully accessible. Test batches were cleaned up afterwards.
 
 ## Conventions
 
