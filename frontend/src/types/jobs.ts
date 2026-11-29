@@ -141,3 +141,66 @@ export interface Batch {
   summary: BatchSummary
   jobs: Job[]
 }
+
+// --- Generation History -----------------------------------------------------
+// History is a read-only, filterable, paginated view over past jobs. The list
+// returns lightweight `HistoryEntry` rows; the detail is the full `Job` plus
+// the resolved source/character/scene references and the sampler/scheduler
+// read from the pinned workflow template.
+
+export const CATEGORY_LABEL: Record<string, string> = {
+  general_generation: 'General Generation',
+  image_modification: 'Image Modification',
+  character_swap: 'Character Swap',
+}
+
+// A reference shown on a history card (available refs only).
+export interface HistoryCardRef {
+  role: 'source' | 'scene' | 'character'
+  name: string
+  thumbnail_url: string | null
+}
+
+export interface HistoryEntry {
+  client_id: string
+  category: string
+  status: JobStatus
+  prompt: string | null
+  created_at: string
+  workflow_name: string
+  workflow_version: number
+  batch_id: string | null
+  batch_name: string | null
+  output_count: number
+  thumbnail_url: string | null
+  references: HistoryCardRef[]
+}
+
+export interface HistoryPage {
+  items: HistoryEntry[]
+  // Matching count; null on incremental pages (offset > 0) where it is skipped.
+  total: number | null
+  limit: number
+  offset: number
+  has_more: boolean
+}
+
+// A resolved image reference on the detail view. A reference whose asset/file
+// has since been deleted is present with available=false (never dropped).
+export interface HistoryRef {
+  role: 'source' | 'scene' | 'character'
+  asset_file_id: number
+  asset_name: string | null
+  kind: string | null
+  thumbnail_url: string | null
+  original_url: string | null
+  width: number | null
+  height: number | null
+  available: boolean
+}
+
+export type HistoryDetail = Job & {
+  references: HistoryRef[]
+  sampler: string | null
+  scheduler: string | null
+}

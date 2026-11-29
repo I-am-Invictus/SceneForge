@@ -1,4 +1,11 @@
-import type { Batch, BatchCreateRequest, Job, Workflow } from '../types/jobs'
+import type {
+  Batch,
+  BatchCreateRequest,
+  HistoryDetail,
+  HistoryPage,
+  Job,
+  Workflow,
+} from '../types/jobs'
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(path, init)
@@ -123,4 +130,44 @@ export function cancelBatch(batchId: string): Promise<Batch> {
 
 export function removeBatch(batchId: string): Promise<Batch> {
   return request<Batch>(`/api/batches/${batchId}`, { method: 'DELETE' })
+}
+
+// --- Generation History -----------------------------------------------------
+
+export interface HistoryQuery {
+  category?: string
+  status?: string
+  batch_id?: string
+  character_id?: number
+  scene_id?: number
+  source_id?: number
+  q?: string
+  date_from?: string
+  date_to?: string
+  limit?: number
+  offset?: number
+}
+
+// Server-side filtered + paged history list. All filters are combinable and
+// applied in the database; `offset` supports incremental loading.
+export function listHistory(params: HistoryQuery = {}): Promise<HistoryPage> {
+  const search = new URLSearchParams()
+  if (params.category) search.set('category', params.category)
+  if (params.status) search.set('status', params.status)
+  if (params.batch_id) search.set('batch_id', params.batch_id)
+  if (params.character_id != null)
+    search.set('character_id', String(params.character_id))
+  if (params.scene_id != null) search.set('scene_id', String(params.scene_id))
+  if (params.source_id != null) search.set('source_id', String(params.source_id))
+  if (params.q) search.set('q', params.q)
+  if (params.date_from) search.set('date_from', params.date_from)
+  if (params.date_to) search.set('date_to', params.date_to)
+  if (params.limit != null) search.set('limit', String(params.limit))
+  if (params.offset != null) search.set('offset', String(params.offset))
+  const qs = search.toString()
+  return request<HistoryPage>(`/api/history${qs ? `?${qs}` : ''}`)
+}
+
+export function getHistoryDetail(clientId: string): Promise<HistoryDetail> {
+  return request<HistoryDetail>(`/api/history/${encodeURIComponent(clientId)}`)
 }

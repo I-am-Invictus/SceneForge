@@ -187,3 +187,71 @@ class BatchOut(BaseModel):
     status: str
     summary: BatchSummary
     jobs: list[JobOut] = []
+
+
+# --- Generation History -----------------------------------------------------
+# History is a read-only, filterable, paginated view over the `jobs` table.
+# `HistoryEntry` is the lightweight row shown in the history grid; `HistoryPage`
+# wraps a page of entries with server-side pagination metadata. `HistoryDetail`
+# is the full `JobOut` plus the resolved source/character/scene references and
+# the sampler/scheduler read from the pinned workflow template. Nothing here
+# deletes or caps records.
+
+class HistoryCardRef(BaseModel):
+    # A reference shown on a history card. `role` is one of source/scene/
+    # character; `name` is the asset name (only present for available refs).
+    role: str
+    name: str
+    thumbnail_url: str | None = None
+
+
+class HistoryEntry(BaseModel):
+    client_id: str
+    category: str
+    status: str
+    prompt: str | None = None
+    created_at: datetime
+    workflow_name: str
+    workflow_version: int
+    batch_id: str | None = None
+    batch_name: str | None = None
+    output_count: int
+    # Representative image: first generated output, else a source reference.
+    thumbnail_url: str | None = None
+    # Source/character/scene assets the job used (available ones only).
+    references: list[HistoryCardRef] = []
+
+
+class HistoryPage(BaseModel):
+    items: list[HistoryEntry]
+    # Total matching the current filters. None on incremental pages (offset>0)
+    # where the count is skipped; the client keeps the first page's total.
+    total: int | None
+    limit: int
+    offset: int
+    has_more: bool
+
+
+class HistoryRef(BaseModel):
+    # A resolved image reference from a job's inputs. A reference whose
+    # asset/file has since been deleted is present with available=False so
+    # history survives asset deletion without dropping the association.
+    role: str  # "source" | "scene" | "character"
+    asset_file_id: int
+    asset_name: str | None = None
+    kind: str | None = None
+    thumbnail_url: str | None = None
+    original_url: str | None = None
+    width: int | None = None
+    height: int | None = None
+    available: bool
+
+
+class HistoryDetail(JobOut):
+    # Resolved source/character/scene references (see HistoryRef).
+    references: list[HistoryRef] = []
+    # Sampler/scheduler are baked into the workflow template, not the job row,
+    # so they are read from the pinned version's template. None when the
+    # template is no longer on disk (never fabricated).
+    sampler: str | None = None
+    scheduler: str | None = None

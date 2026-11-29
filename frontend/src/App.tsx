@@ -9,6 +9,7 @@ import { Starred } from './pages/Starred'
 import { Gallery } from './pages/Gallery'
 import { GalleryDetail } from './pages/GalleryDetail'
 import { History } from './pages/History'
+import { HistoryDetail } from './pages/HistoryDetail'
 import { Workflows } from './pages/Workflows'
 import { SettingsPage } from './pages/SettingsPage'
 import { DeveloperOptions } from './pages/DeveloperOptions'
@@ -43,6 +44,7 @@ export default function App() {
             <Route path="/galleries" element={<Gallery />} />
             <Route path="/galleries/:id" element={<GalleryDetail />} />
             <Route path="/history" element={<History />} />
+            <Route path="/history/:id" element={<HistoryDetail />} />
             <Route path="/workflows" element={<Workflows />} />
             <Route path="/settings" element={<SettingsPage />} />
             <Route path="/developer" element={<DeveloperOptions />} />
