@@ -48,7 +48,7 @@ ComfyUI directly; everything goes through the backend over localhost.
 - **Gallery Collections + gallery image viewer + reference-management generalization:** DONE, verified live (backend 80 tests + production smoke/acceptance). See "Gallery Collections (this session)" below.
 - **Phase 7 (workflow management):** DONE, verified live (101 backend tests + production acceptance on thor128-2). See "Phase 7 implementation" below.
  - **Upload cache-aliasing bug + image-data reset:** DONE, verified live (103 backend tests, 56-check upload acceptance, 13-check regression with a real inference, persistence across restart). Production image data was reset to empty per user authorization. See "Upload cache-aliasing fix + image-data reset (this session)" below.
- - **Job queue + ComfyUI dispatcher, character/scene batch generation, and reliable batch cancellation:** DONE, verified live (155 backend tests; `tsc && vite build` clean; real-inference cancel verified on thor128-2). See "Job queue + ComfyUI dispatcher", "Character & Scene batch generation", and "Batch cancellation fix" below.
+  - **Job queue + ComfyUI dispatcher, character/scene batch generation, reliable batch cancellation, and all-reference batch expansion:** DONE, verified live (159 backend tests; `tsc && vite build` clean; real-inference cancel + all-reference image-to-ComfyUI verified on thor128-2). See "Job queue + ComfyUI dispatcher", "Character & Scene batch generation", "Batch cancellation fix", and "Batch generation now includes ALL references" below.
  - Phase 8 (unified generation history): not started.
 
 ## STANDING REQUIREMENT — Gallery before/after comparison (Phases 4–6)
@@ -895,6 +895,106 @@ batch created+canceled in 0.15s → all 12 `interrupted`, none dispatched, statu
 returned `canceling` (running job left unconfirmed), 3 queued jobs interrupted,
 then the monitor confirmed the running stop ~1s later → status `canceled`,
 ComfyUI `/queue` drained to empty, no job completed, no orphaned outputs.
+
+## Batch generation now includes ALL references (this session)
+
+**Root cause.** Batch creation previously built **one** combination per "many"
+asset using a **single** reference: the many-side used each asset's default
+reference (switchable one-by-one in the review list), and the single shared
+asset was limited to the one reference picked in `SourceImagePicker`. So a
+5-reference character × 4-reference scene batch created **1** job, not the 20
+the cross-product implies. The backend was a dumb pass-through of whatever
+`combinations` the client sent, so the under-counting lived entirely in how the
+client built the list.
+
+**Design decision — the backend owns expansion.** The client now sends a
+*selection* (which assets, and which of each asset's references to include),
+not pre-baked combinations. `create_batch` computes the cross-product so the
+server is the single source of truth for how many jobs a batch makes (and is
+pytest-testable — the frontend has no unit-test runner). The client computes an
+identical count/preview for live UX, but the server's number is authoritative.
+
+**Request shape** (`schemas/jobs.py`): `BatchCombinationIn` is replaced by
+`BatchAssetSelection` = `{asset_id, ref_ids}`. `BatchCreateRequest` drops
+`combinations` for `single: BatchAssetSelection` + `many: list[BatchAssetSelection]`.
+`ref_ids` is the explicit set of included reference file ids (all of the
+asset's when the user leaves it at the default). Frontend `types/jobs.ts`
+mirrors this (`BatchAssetSelection`, `single`/`many` on `BatchCreateRequest`);
+the old `BatchCombination` type remains only as the preview-row shape.
+
+**Backend expansion** (`services/batch.py::create_batch`): loads the single
+asset's refs and each many-asset's refs via `_load_side_refs` (validates each:
+asset exists, correct kind for its side, `ref_ids` non-empty, every ref belongs
+to that asset + right kind + file on disk; errors name the offending asset).
+Then expands the cross-product in a fixed order (many-asset outer → single ref →
+many ref) into `(scene_file_id, character_file_id)` pairs, mapping by direction:
+`character_to_scenes` → `(many_ref, single_ref)`, `scene_to_characters` →
+`(single_ref, many_ref)`. Empty (no refs anywhere) → 422 naming the empty
+asset. A batch over the cap is **rejected** (never truncated). One
+`submit_generation` per pair, all-or-nothing on validation as before.
+
+**Cap** (`config.py`): `sceneforge_max_batch_jobs: int = 500`
+(env `SCENEFORGE_MAX_BATCH_JOBS`). Batches above it 422 with the cap in the
+message. The frontend separately soft-warns (non-blocking) at 40 jobs.
+
+**Frontend.** New `utils/batchCombinations.ts` (`RefSelection` =
+`Record<assetId, refId[]>`; `includedRefIds` treats an absent key as *all*
+included; `buildCombinations` mirrors the server order; `perAssetJobCounts`;
+`toSelection`). New `components/BatchReferencePlan.tsx`: per-asset reference
+include/exclude thumbnails (default badged), "All / None" per group, a live
+"N jobs" count + formula, per-many-asset "X refs → Y jobs", warnings (0 refs /
+large batch), and a capped (30-row) combination preview. `SourceImagePicker`
+gains `pickAssetOnly` so the batch single-side picks the whole asset (no
+reference chosen there — the plan decides). `pages/Batches.tsx` state is now
+`singleAsset` + `manyAssets` + `refSelection`; handlers `toggleRef`,
+`setAllRefs`, `removeManyAsset`, `changeDirection` (clears the selection — a
+direction swap changes which kind is on each side), `onSingleConfirm`,
+`onManyConfirm` (defaults new assets to all refs, preserves existing narrowing).
+`canSubmit` now also requires `jobCount > 0`; `handleRunBatch` sends
+`single: toSelection(...)` + `many: manyAssets.map(toSelection)`. Planner styles
+in `styles.css`.
+
+**Tests** (`tests/test_batch.py`, 18): expansion counts — character→scenes
+**15** (3 char refs × (2+3) scene refs, with the full cross-product pair set +
+per-scene split asserted) and scene→characters **18** (3 × (2+4)); the headline
+**12** cases both directions (3 × (2+2)); per-asset **exclusions** (narrowing to
+2 char refs × 1 scene ref → exactly 2, exact pair set; "None" contributes 0 and
+empties the batch → 422); a **non-default** single ref is recorded (not the
+default); universal instructions + subject on every job (4 jobs, identical
+prompt); wrong-kind / missing ref / empty asset → 422 (naming the asset);
+**max safeguard** (monkeypatch the cap to 5, a 6-job batch 422s); partial
+dispatch failure doesn't block siblings; cancel interrupts only non-terminal;
+remove keeps completed; restart no-duplicate; list/group/`?batch_id=`; and a
+service-direct call expands to 6 and uses the default batch name.
+`tests/test_batch_cancel.py::_make_batch` updated to the new `single`/`many`
+shape. **Full suite: 159 passing.** `tsc && vite build` clean.
+
+**Live verification (thor128-2, real inference):**
+- **Expansion count (no GPU):** created Emily (5 refs) × scene 4166 (4 refs)
+  → API returned exactly **20** jobs, and the set of `(scene_ref, char_ref)`
+  pairs from the job inputs equaled the full 5×4 cross-product. Canceled
+  immediately (all 20 `interrupted`, 0 dispatched).
+- **Correct images reach ComfyUI (1 real inference):** created a 1-job batch
+  selecting Emily's **non-default** ref (file 42) × scene 4156 (file 6), ran to
+  completion, then fetched the two uploaded inputs from ComfyUI `/history`
+  (queue item at `prompt[2]`) + `/view` and compared **SHA-256**: the scene
+  input's hash == the stored file-6 hash, the character input's hash == the
+  stored file-42 hash, and file-42's hash ≠ the default file-35's hash — proving
+  the exact selected (non-default) references were sent, with no default
+  substitution. (The scene ref is `.jpg`, the character `.png` — both verified.)
+
+**Playwright UI smoke (thor128-2, 32 checks, 0 console errors):** drove the full
+flow — pick Emily (pickAssetOnly), multi-select scenes 4166 + 4156, plan shows
+**25** jobs (5×(4+1)) with correct per-group "X refs → Y jobs", toggling one
+Emily ref off live-updates 25→20→25 — then **intercepted the create POST**
+(request aborted, so no jobs/inference) and asserted the exact payload:
+`single` = Emily + all 5 ref ids, `many` = 4156→`[6]` + 4166→`[11,12,13,18]`,
+correct `direction`/`workflow_id`, and **no legacy `combinations` field**.
+
+**Limitations:** the cap is reject-never-truncate (a too-large batch 422s rather
+than being cut to fit); reference inclusion is per-asset (you can't, e.g., pick
+a specific ref for only one of several scene assets' individual refs — it's the
+whole per-asset set); the large-batch warning at 40 is advisory only.
 
 ## Conventions
 
