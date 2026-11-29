@@ -105,7 +105,11 @@ export function createBatch(payload: BatchCreateRequest): Promise<Batch> {
   })
 }
 
-export function listBatches(limit = 50): Promise<Batch[]> {
+// How many batches the history (Batches tab) shows by default: the newest N
+// created. The backend applies this limit in the DB query, not the client.
+export const BATCH_HISTORY_LIMIT = 25
+
+export function listBatches(limit = BATCH_HISTORY_LIMIT): Promise<Batch[]> {
   return request<Batch[]>(`/api/batches?limit=${limit}`)
 }
 

@@ -143,12 +143,21 @@ export function Queue() {
       if (group) group.push(j)
       else map.set(j.batch_id, [j])
     }
-    // `jobs` is already newest-first, so first-appearance order is newest-first.
+    // A batch's creation time is its earliest job's created_at — the same key
+    // the Batches history page orders by (see `batch.list_batches`), so both
+    // views present batches in the same order.
+    const createdMs = (group: Job[]) => {
+      const ts = group
+        .map((j) => parseServerDate(j.created_at))
+        .filter((t): t is number => t != null)
+      return ts.length ? Math.min(...ts) : 0
+    }
     // Only batches that still have a non-terminal job belong in the active
     // queue; a fully finished/canceled batch drops out here (it stays
     // accessible from the Batches history page).
     return [...map.entries()]
       .filter(([, group]) => group.some((j) => !TERMINAL_STATUSES.includes(j.status)))
+      .sort((a, b) => createdMs(b[1]) - createdMs(a[1]))
       .map(([id, group]) => ({
         id,
         name: group[0].batch_name || id,

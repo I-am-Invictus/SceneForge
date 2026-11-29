@@ -13,6 +13,7 @@ import { useAddToGallery } from '../hooks/useAddToGallery'
 import { useMoveToLibrary } from '../hooks/useMoveToLibrary'
 import { listAssets } from '../services/assets'
 import {
+  BATCH_HISTORY_LIMIT,
   cancelBatch,
   createBatch,
   deleteJobOutput,
@@ -158,7 +159,9 @@ export function Batches() {
     let stopped = false
     async function tick() {
       try {
-        const list = await listBatches(50)
+        // The newest BATCH_HISTORY_LIMIT batches, ordered by creation time —
+        // the backend applies the limit + ordering in its DB query.
+        const list = await listBatches(BATCH_HISTORY_LIMIT)
         if (!stopped) setBatches(list)
       } catch {
         // transient; the next tick retries

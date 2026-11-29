@@ -15,7 +15,7 @@ the per-job references, and (b) grouping jobs by ``batch_id`` for tracking.
 
 import uuid
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.comfyui.adapter import WorkflowAdapter
@@ -280,26 +280,42 @@ def get_batch(db: Session, batch_id: str) -> list[Job]:
     return jobs
 
 
-def list_batches(db: Session, limit: int = 50) -> list[tuple[str, list[Job]]]:
-    """Return up to ``limit`` batches as ``(batch_id, jobs)`` ordered by the
-    most recently created job (newest batch first)."""
-    jobs = list(
-        db.scalars(
-            select(Job)
+def list_batches(db: Session, limit: int = 25) -> list[tuple[str, list[Job]]]:
+    """Return the ``limit`` most recently *created* batches as
+    ``(batch_id, jobs)``, newest first.
+
+    A batch has no row of its own — it is a group of jobs that share a
+    ``batch_id`` — so its creation time is the earliest of its jobs'
+    ``created_at`` (the moment the first job in it was made). Both the recency
+    ranking and the row limit are applied in the database (a ``GROUP BY …
+    ORDER BY … LIMIT``), so only the selected batches' jobs are loaded rather
+    than every batch job in the table. The ``MAX(id)`` tie-break keeps the
+    order deterministic when two batches share a creation timestamp, so a
+    refresh never reorders, skips, or duplicates a batch.
+    """
+    batch_created = func.min(Job.created_at).label("batch_created")
+    new_limit = max(1, min(limit, 100))
+    recent_ids = [
+        row[0]
+        for row in db.execute(
+            select(Job.batch_id, batch_created)
             .where(Job.batch_id.isnot(None))
-            .order_by(Job.id.desc())
-            .limit(1000)
+            .group_by(Job.batch_id)
+            .order_by(batch_created.desc(), func.max(Job.id).desc())
+            .limit(new_limit)
         )
+    ]
+    if not recent_ids:
+        return []
+    jobs = list(
+        db.scalars(select(Job).where(Job.batch_id.in_(recent_ids)).order_by(Job.id))
     )
     groups: dict[str, list[Job]] = {}
     for job in jobs:
         groups.setdefault(job.batch_id, []).append(job)
-    ordered = sorted(
-        groups.items(),
-        key=lambda kv: max(j.id for j in kv[1]),
-        reverse=True,
-    )
-    return ordered[: max(1, min(limit, 100))]
+    # Preserve the database-computed recency order. Every id came from a real
+    # job row, so each is present in ``groups``.
+    return [(batch_id, groups[batch_id]) for batch_id in recent_ids]
 
 
 async def cancel_batch(db: Session, batch_id: str) -> list[Job]:

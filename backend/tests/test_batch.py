@@ -478,6 +478,62 @@ def test_batch_list_and_group_filter():
         assert all(j["batch_id"] == b1 for j in filtered)
 
 
+def test_list_batches_limits_to_25_newest_by_creation_timestamp():
+    """The batch history returns exactly the newest 25 batches, ranked by batch
+    *creation time* (the earliest job's created_at), newest first — not by job
+    id. Older batches are never deleted and remain accessible."""
+    from datetime import timedelta
+
+    from app.models.setting import utcnow
+
+    base = utcnow()
+    n = 30
+    with SessionLocal() as db:
+        for i in range(n):
+            # Insert in id order 0..n-1, but assign created_at in the OPPOSITE
+            # order (job 0 = newest, job n-1 = oldest) so a correct
+            # created_at ranking differs from a naive id-desc ranking.
+            db.add(
+                Job(
+                    client_id=f"client-bh-{i}",
+                    workflow_id=SWAP,
+                    workflow_name="Qwen Person Swap",
+                    category="character_swap",
+                    batch_id=f"batch-{i}",
+                    batch_name=f"B{i}",
+                    status="completed",
+                    created_at=base - timedelta(seconds=i),
+                )
+            )
+        db.commit()
+
+    with SessionLocal() as db:
+        ids = [bid for bid, _ in batch.list_batches(db)]  # default limit 25
+        assert len(ids) == 25
+        # Newest-by-created_at first: batch-0 (newest) .. batch-24.
+        assert ids == [f"batch-{i}" for i in range(25)]
+        # batch-29 has the HIGHEST id but the OLDEST created_at, so it must be
+        # excluded — proving the ordering is by created_at, not by id.
+        assert "batch-29" not in ids
+        assert "batch-0" in ids
+        # A smaller limit also ranks by created_at.
+        assert [bid for bid, _ in batch.list_batches(db, limit=10)] == [
+            f"batch-{i}" for i in range(10)
+        ]
+        # Nothing was deleted: all 30 batch jobs remain in the DB.
+        assert db.query(Job).filter(Job.batch_id.isnot(None)).count() == n
+
+    # An excluded (older) batch is still fully accessible via the existing
+    # job/history mechanisms.
+    with TestClient(app) as client:
+        detail = client.get("/api/batches/batch-29")
+        assert detail.status_code == 200, detail.text
+        assert detail.json()["summary"]["total"] == 1
+        jobs = client.get("/api/jobs?batch_id=batch-29").json()
+        assert len(jobs) == 1
+        assert jobs[0]["batch_id"] == "batch-29"
+
+
 def test_service_create_batch_expands_and_uses_default_name():
     # Exercise the service directly: 3 scene refs x 2 character refs = 6 jobs.
     with SessionLocal() as db:

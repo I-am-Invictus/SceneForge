@@ -43,7 +43,7 @@ async def create_batch(
 
 
 @router.get("/api/batches", response_model=list[BatchOut])
-async def list_batches(limit: int = 50, db: Session = Depends(get_db)):
+async def list_batches(limit: int = 25, db: Session = Depends(get_db)):
     groups = batch.list_batches(db, limit=limit)
     return [_to_batch_out(batch_id, jobs, with_jobs=False) for batch_id, jobs in groups]
 
