@@ -49,7 +49,8 @@ ComfyUI directly; everything goes through the backend over localhost.
 - **Phase 7 (workflow management):** DONE, verified live (101 backend tests + production acceptance on thor128-2). See "Phase 7 implementation" below.
  - **Upload cache-aliasing bug + image-data reset:** DONE, verified live (103 backend tests, 56-check upload acceptance, 13-check regression with a real inference, persistence across restart). Production image data was reset to empty per user authorization. See "Upload cache-aliasing fix + image-data reset (this session)" below.
   - **Job queue + ComfyUI dispatcher, character/scene batch generation, reliable batch cancellation, and all-reference batch expansion:** DONE, verified live (159 backend tests; `tsc && vite build` clean; real-inference cancel + all-reference image-to-ComfyUI verified on thor128-2). See "Job queue + ComfyUI dispatcher", "Character & Scene batch generation", "Batch cancellation fix", and "Batch generation now includes ALL references" below.
- - Phase 8 (unified generation history): not started.
+  - **ComfyUI image + history cleanup:** DONE, verified live (168 backend tests; real-inference cleanup of character swap / image modification / general generation / canceled jobs on thor128-2; manual ComfyUI files + asset-library originals preserved; 220-file `sf_*` backlog swept). See "ComfyUI image + history cleanup" below.
+  - Phase 8 (unified generation history): not started.
 
 ## STANDING REQUIREMENT — Gallery before/after comparison (Phases 4–6)
 
@@ -995,6 +996,84 @@ correct `direction`/`workflow_id`, and **no legacy `combinations` field**.
 than being cut to fit); reference inclusion is per-asset (you can't, e.g., pick
 a specific ref for only one of several scene assets' individual refs — it's the
 whole per-asset set); the large-batch warning at 40 is advisory only.
+
+## ComfyUI image + history cleanup (this session)
+
+SceneForge cleans up **its own** temporary ComfyUI artifacts after each job
+reaches a terminal state (`completed` / `failed` / `interrupted`), so they do
+not accumulate in ComfyUI's `input/`, `output/`, `temp/`, or stay visible in the
+ComfyUI UI's history. The ComfyUI version here (0.46.0) has **no file-delete HTTP
+API** (`DELETE /view` → 405) and the **asset feature is off** (`GET /api/assets`
+→ 503; uploads create no asset records), so SceneForge deletes files **from the
+filesystem** directly and clears history via `POST /history {"delete":
+[prompt_id]}` (the old `{pid: null}` form is a no-op).
+
+**Per-job artifact set** (from ComfyUI `/history`):
+- **Inputs** — `sf_<uuid12><ext>` copies SceneForge uploads to ComfyUI `input/`
+  (the asset-library original in `/var/lib/sceneforge/assets/` is the source of
+  truth and is never touched).
+- **Declared output** — the workflow's SaveImage node (e.g. node 18) → `output/`.
+- **Temp** — non-declared intermediates (e.g. the person-swap AUSBOSS compare
+  node → `ausboss_compare_*.png` in `temp/`). SceneForge never stores these.
+
+**Ownership / safety rules** (`app/services/comfyui_cleanup.py`):
+- Tracked inputs → **always deleted** (SceneForge keeps the originals).
+- Output files → deleted **only if** a SceneForge `JobOutput.stored_path` copy
+  exists; an un-persisted output is the only copy and is **preserved**.
+- Temp files → **always deleted**; unknown file types → **never deleted**.
+- History → cleared by `prompt_id` (metadata only).
+- Every filesystem delete resolves the path and refuses anything outside the
+  storage root (path-traversal guard). Files not tied to a SceneForge job
+  (manual uploads / generations) are never touched.
+
+**Tracking + trigger:**
+- `Job.comfyui_input_files` (JSON list of `{name, subfolder, asset_id}`),
+  `Job.comfyui_cleaned` (bool), `Job.comfyui_cleanup_attempts` (int) — added by
+  `migrate_legacy_columns`.
+- `dispatch_job` **pre-tracks** the upload name and commits it *before* the
+  upload (a crash mid-upload still leaves a cleanable record); on rename/asset_id
+  it updates the entry, and on upload failure it removes it.
+- Cleanup is driven by the monitor's periodic resync: after `_reconcile_active`,
+  `comfyui_cleanup.sweep` processes up to `SWEEP_BATCH=20` terminal, not-yet-
+  cleaned jobs per ~8s cycle. Bounded retry (`CLEANUP_MAX_ATTEMPTS=30`) so one
+  stuck job can't wedge the sweep; jobs whose `prompt_id` is still in ComfyUI's
+  active queue are skipped (race safety). Idempotent + crash-safe (a job cleaned
+  across a restart is not double-cleaned; missing files / cleared history are
+  tolerated).
+- **Config:** `SCENEFORGE_COMFYUI_STORAGE_ROOT` (env) = the ComfyUI storage root
+  (`/opt/ai/comfyui` on thor128-2). `comfyui.upload_image` now returns
+  `(name, asset_id)`; `clear_history` / `delete_asset` helpers added (the asset
+  delete is a no-op while the asset feature is off).
+
+**Real-inference verification (thor128-2, ComfyUI 0.46.0), all PASS:**
+- Character swap, image modification, and general generation jobs each ran to
+  completion; after the sweep their `sf_` inputs, `output/` file, `temp/`
+  files, and history entry were all gone, while the SceneForge copy was intact
+  (`/media/job-assets/{id}` 200 + `stored_path` on disk).
+- A character-swap job dispatched (2 `sf_` inputs tracked) then **canceled
+  mid-flight** → `interrupted`, both inputs deleted, history cleared.
+- A **manually uploaded** ComfyUI input and a **manually generated** ComfyUI
+  output (submitted directly via `/prompt`, `prompt_id` not in SceneForge's DB)
+  both **survived** the sweep, as did their history entry.
+- SceneForge asset-library originals (the source of the `sf_` copies) preserved.
+- Cross-check: **0** of the 104 SceneForge `prompt_id`s remained in ComfyUI
+  history after the backlog drain.
+- **168 backend tests passing** (159 + 9 in `tests/test_comfyui_cleanup.py`);
+  `tsc && vite build` clean.
+
+**Backlog:** 220 pre-existing untracked `sf_*` input files (from jobs that predate
+the tracking column) were removed by a one-time pattern sweep
+(`^sf_[0-9a-f]{12}\.(png|jpe?g|webp)$` in `input/`, after confirming no active
+job referenced them). The ongoing sweep then drained the SceneForge jobs' temp
+files, persisted outputs, and history entries.
+
+**Limitations:**
+- A terminal job with **no `comfyui_prompt_id`** can't have its temp files /
+  outputs enumerated (no history to read) → those remain.
+- **Non-persisted** outputs (the only copy) are preserved, not deleted.
+- Non-`sf_*` ComfyUI files (manual uploads / generations) are never touched.
+- If ComfyUI's asset feature were enabled, `upload_image` would return a real
+  `asset_id` and cleanup would additionally call `DELETE /api/assets/{id}`.
 
 ## Conventions
 
