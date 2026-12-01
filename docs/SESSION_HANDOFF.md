@@ -1264,6 +1264,31 @@ of truth and history is a server-side, filterable, paginated read over it,
 augmented by the on-disk pinned workflow templates (for sampler/scheduler) and
 the existing asset/output media. No development phase should follow this.
 
+## Image Modification default editing mode → Character (this session)
+
+Narrow UI-behavior change on the Image Modification screen: the **Editing mode**
+now defaults to **Character** instead of **Scene**.
+
+- The mode (`'scene' | 'character'`) is plain React state in
+  `frontend/src/pages/ImageModification.tsx` and is **not persisted** (no
+  localStorage / backend setting), so changing its initial value to
+  `'character'` is the entire fix. It now defaults to Character on every page
+  load / new session — the page component remounts on navigation, which
+  re-applies the initial state.
+- Manual switching still works and is **not overridden**: `mode` is set only by
+  the initial state and the "Scene"/"Character" preset-chip `onClick`.
+- The mode only drives the prompt guidance and which library the source picker
+  shows (`SourceImagePicker kind={mode}`, which already handled `character`
+  today); source-image selection, reference handling, workflow mappings,
+  prompts, and generation behavior are unchanged — the submitted `source_image`
+  is always the picked file's `asset_file_id`.
+
+**Verification:** `tsc && vite build` clean; deployed to thor128-2 (new bundle
+`index-BD4J_Mvu.js` is the one `index.html` references and is served 200;
+`/modify` SPA route 200; service healthy, no restart needed for a static
+change). Verified at the source/bundle level (initial state is `'character'`);
+no browser was available in this environment to click through the UI.
+
 ## Conventions
 
 - Backend: FastAPI + SQLAlchemy 2.0 sync sessions (`SessionLocal`), Pydantic schemas in `app/schemas/`, services in `app/services/`. Tests in `backend/tests/` (pytest; `tests/test_assets.py` sets a temp `SCENEFORGE_DATA_DIR` at import and other test modules import from it).
