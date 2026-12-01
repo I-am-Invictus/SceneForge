@@ -71,7 +71,8 @@ export function ImageModification() {
 
   const [source, setSource] = useState<SourceSelection | null>(null)
   const [pickerOpen, setPickerOpen] = useState(false)
-  const [mode, setMode] = useState<EditMode>('scene')
+  // Not persisted, so this is the default on every page load / new session.
+  const [mode, setMode] = useState<EditMode>('character')
   const [prompt, setPrompt] = useState('')
   const [negative, setNegative] = useState('')
   const [sizeMode, setSizeMode] = useState<'auto' | 'custom'>('auto')
